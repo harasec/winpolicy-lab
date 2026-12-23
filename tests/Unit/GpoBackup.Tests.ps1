@@ -86,6 +86,10 @@ InModuleScope WinPolicy {
             @(Get-BackupFile $backup) -join '|' | Should -Be (@('Backup.xml','bkupInfo.xml',$Files) -join '|')
             $xml = Read-BackupXml $backup
             $core = $xml.GroupPolicyBackupScheme.GroupPolicyObject.GroupPolicyCoreSettings
+            # The elements stay in place even when a side has no extension.
+            foreach ($side in 'Machine','User') {
+                @($core.ChildNodes | Where-Object LocalName -eq "${side}ExtensionGuids").Count | Should -Be 1
+            }
             "$($core.MachineExtensionGuids.InnerText)" | Should -Be $MachineList
             "$($core.UserExtensionGuids.InnerText)" | Should -Be $UserList
             $listed = @($xml.GetElementsByTagName('FSObjectFile') | ForEach-Object { $_.GetAttribute('bkp:Location') } | Where-Object { $_ })

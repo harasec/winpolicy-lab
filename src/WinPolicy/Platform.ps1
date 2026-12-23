@@ -7,8 +7,9 @@ function Test-Administrator {
 }
 
 function Import-NetApi {
-    if ('WinPolicy.NetApi' -as [type]) { return }
-    Add-Type -Namespace WinPolicy -Name NetApi -MemberDefinition @'
+    # A loaded type cannot be redefined, so change its name whenever its members change.
+    if ('WinPolicy.NetworkApi' -as [type]) { return }
+    Add-Type -Namespace WinPolicy -Name NetworkApi -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("Netapi32.dll")]
 public static extern int NetUserModalsGet(System.IntPtr server, int level, out System.IntPtr buffer);
 [System.Runtime.InteropServices.DllImport("Netapi32.dll")]
@@ -22,9 +23,9 @@ function Get-JoinStatus {
     Import-NetApi
     $name = [IntPtr]::Zero
     $status = 0
-    $code = [WinPolicy.NetApi]::NetGetJoinInformation([IntPtr]::Zero,[ref]$name,[ref]$status)
+    $code = [WinPolicy.NetworkApi]::NetGetJoinInformation([IntPtr]::Zero,[ref]$name,[ref]$status)
     if ($code -ne 0) { throw "NetGetJoinInformation failed ($code)" }
-    [void][WinPolicy.NetApi]::NetApiBufferFree($name)
+    [void][WinPolicy.NetworkApi]::NetApiBufferFree($name)
     $status
 }
 
@@ -127,13 +128,13 @@ function Write-RawValue {
 function Read-LockoutInterval {
     Import-NetApi
     $buffer = [IntPtr]::Zero
-    $status = [WinPolicy.NetApi]::NetUserModalsGet([IntPtr]::Zero,3,[ref]$buffer)
+    $status = [WinPolicy.NetworkApi]::NetUserModalsGet([IntPtr]::Zero,3,[ref]$buffer)
     if ($status -ne 0) { throw "NetUserModalsGet failed ($status)" }
     try {
         $duration = [Runtime.InteropServices.Marshal]::ReadInt32($buffer,0)
         $window = [Runtime.InteropServices.Marshal]::ReadInt32($buffer,4)
         ConvertFrom-LockoutInterval $duration $window
-    } finally { [void][WinPolicy.NetApi]::NetApiBufferFree($buffer) }
+    } finally { [void][WinPolicy.NetworkApi]::NetApiBufferFree($buffer) }
 }
 
 function ConvertFrom-LockoutInterval {
