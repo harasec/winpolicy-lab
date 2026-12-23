@@ -1,0 +1,204 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StayInTokyo",
+      "Effect": "Deny",
+      "NotAction": ["iam:PassRole", "sts:GetCallerIdentity"],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": { "aws:RequestedRegion": "ap-northeast-1" }
+      }
+    },
+    {
+      "Sid": "ReadForTerraformAndSessions",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:Describe*",
+        "ssm:DescribeInstanceInformation",
+        "ssm:GetCommandInvocation"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyOtherInstanceAttributes",
+      "Effect": "Deny",
+      "Action": "ec2:DescribeInstanceAttribute",
+      "Resource": "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:instance/*",
+      "Condition": {
+        "StringNotEquals": { "ec2:ResourceTag/Project": "winpolicy-lab" }
+      }
+    },
+    {
+      "Sid": "LaunchLabInstance",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "winpolicy-lab",
+          "ec2:InstanceType": "t3.medium",
+          "ec2:MetadataHttpTokens": "required"
+        },
+        "NumericLessThanEquals": { "ec2:MetadataHttpPutResponseHopLimit": "1" }
+      }
+    },
+    {
+      "Sid": "LaunchEncryptedLabVolume",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "winpolicy-lab",
+          "ec2:VolumeType": "gp3"
+        },
+        "Bool": { "ec2:Encrypted": "true" },
+        "NumericLessThanEquals": { "ec2:VolumeSize": "50" },
+        "NumericLessThanEqualsIfExists": {
+          "ec2:VolumeIops": "3000",
+          "ec2:VolumeThroughput": "125"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchLabNic",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:network-interface/*",
+      "Condition": {
+        "StringEquals": { "aws:RequestTag/Project": "winpolicy-lab" }
+      }
+    },
+    {
+      "Sid": "LaunchAmazonImages",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-1::image/*",
+      "Condition": {
+        "StringEquals": { "ec2:Owner": "amazon" }
+      }
+    },
+    {
+      "Sid": "UseLabNetworkAndTemplate",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:subnet/*",
+        "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:security-group/*",
+        "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:launch-template/*"
+      ],
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/Project": "winpolicy-lab" }
+      }
+    },
+    {
+      "Sid": "TagOnlyDuringLaunch",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:instance/*",
+        "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:volume/*",
+        "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:network-interface/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "RunInstances",
+          "aws:RequestTag/Project": "winpolicy-lab"
+        }
+      }
+    },
+    {
+      "Sid": "ManageLabInstances",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:StartInstances",
+        "ec2:StopInstances",
+        "ec2:RebootInstances",
+        "ec2:TerminateInstances",
+        "ec2:GetConsoleOutput"
+      ],
+      "Resource": "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:instance/*",
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/Project": "winpolicy-lab" }
+      }
+    },
+    {
+      "Sid": "SetOnlyShutdownBehavior",
+      "Effect": "Allow",
+      "Action": "ec2:ModifyInstanceAttribute",
+      "Resource": "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:instance/*",
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/Project": "winpolicy-lab" },
+        "StringEqualsIgnoreCase": { "ec2:Attribute": "instanceInitiatedShutdownBehavior" }
+      }
+    },
+    {
+      "Sid": "EbsThroughTokyoEc2",
+      "Effect": "Allow",
+      "Action": [
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:ReEncrypt*"
+      ],
+      "Resource": "arn:aws:kms:ap-northeast-1:${ACCOUNT_ID}:key/*",
+      "Condition": {
+        "StringEquals": { "kms:ViaService": "ec2.ap-northeast-1.amazonaws.com" }
+      }
+    },
+    {
+      "Sid": "PassLabRoleToEc2",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::${ACCOUNT_ID}:role/winpolicy-lab-ec2",
+      "Condition": {
+        "StringEquals": { "iam:PassedToService": "ec2.amazonaws.com" }
+      }
+    },
+    {
+      "Sid": "SessionsOnLabInstances",
+      "Effect": "Allow",
+      "Action": "ssm:StartSession",
+      "Resource": "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:instance/*",
+      "Condition": {
+        "StringEquals": { "ssm:resourceTag/Project": "winpolicy-lab" },
+        "BoolIfExists": { "ssm:SessionDocumentAccessCheck": "true" }
+      }
+    },
+    {
+      "Sid": "CommandsOnLabInstances",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ec2:ap-northeast-1:${ACCOUNT_ID}:instance/*",
+      "Condition": {
+        "StringEquals": { "ssm:resourceTag/Project": "winpolicy-lab" }
+      }
+    },
+    {
+      "Sid": "SessionDocuments",
+      "Effect": "Allow",
+      "Action": "ssm:StartSession",
+      "Resource": [
+        "arn:aws:ssm:ap-northeast-1::document/AWS-StartPortForwardingSession",
+        "arn:aws:ssm:ap-northeast-1:${ACCOUNT_ID}:document/SSM-SessionManagerRunShell"
+      ]
+    },
+    {
+      "Sid": "CommandDocument",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ssm:ap-northeast-1::document/AWS-RunPowerShellScript"
+    },
+    {
+      "Sid": "EndOwnSessions",
+      "Effect": "Allow",
+      "Action": "ssm:TerminateSession",
+      "Resource": "arn:aws:ssm:ap-northeast-1:${ACCOUNT_ID}:session/*",
+      "Condition": {
+        "StringEquals": { "ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}" }
+      }
+    }
+  ]
+}

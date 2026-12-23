@@ -1,0 +1,329 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+infra=$(cd -- "$(dirname -- "$0")" && pwd)
+root=$(dirname -- "$infra")
+action=${1:-}
+shift || true
+export AWS_PROFILE=winpolicy AWS_PAGER="" AWS_REGION=ap-northeast-1
+if [[ $action == network ]]; then AWS_PROFILE=ops; fi
+aws_cli=(aws --profile "$AWS_PROFILE" --region "$AWS_REGION" --output json)
+tf=(terraform "-chdir=$infra/terraform")
+project_filter='Name=tag:Project,Values=winpolicy-lab'
+tmp=$(mktemp -d)
+cleanup_on_exit=false
+finish() {
+    local result=$?
+    if [[ $cleanup_on_exit == true ]]; then
+        echo '起動を完了できなかったため、down を実行します。' >&2
+        down || echo '片付けに失敗しました。残存資源を確認してください。' >&2
+        if ((result == 0)); then result=1; fi
+    fi
+    rm -rf -- "$tmp"
+    exit "$result"
+}
+trap finish EXIT
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+# Terraform cannot read "aws login" profiles. Pass short-lived credentials to
+# that one child process through its environment and never print them.
+session_tf() {
+    local command=$1 active=$2 creds
+    shift 2
+    if [[ $command == apply ]]; then set -- -auto-approve "$@"; fi
+    creds=$(aws configure export-credentials --profile "$AWS_PROFILE" --format env) || return 1
+    (
+        eval "$creds" && unset AWS_PROFILE &&
+            "${tf[@]}" "$command" -input=false "-var=session_active=$active" "$@"
+    )
+}
+
+instances() {
+    local response
+    response=$("${aws_cli[@]}" ec2 describe-instances --filters "$project_filter" \
+        'Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down') || return $?
+    jq -ec '[.Reservations[].Instances[] | {id:.InstanceId,state:.State.Name,launch:.LaunchTime}]' <<<"$response"
+}
+
+instance_id() {
+    local id
+    id=$("${tf[@]}" output -raw instance_id) || fail 'state からインスタンス ID を取得できません。'
+    [[ $id =~ ^i-[a-f0-9]{8,17}$ ]] || fail '有効なインスタンス ID がありません。'
+    printf '%s' "$id"
+}
+
+ping_status() {
+    local response
+    response=$("${aws_cli[@]}" ssm describe-instance-information --filters "Key=InstanceIds,Values=$1") || return $?
+    jq -er '.InstanceInformationList[0].PingStatus // "Offline"' <<<"$response"
+}
+
+# The agent may not yet have received the command when first polled.
+invoke() {
+    local target=$1 script=$2 attempts=${3:-300}
+    local cmd result state code i
+    jq -Racs --arg target "$target" \
+        '{DocumentName:"AWS-RunPowerShellScript",InstanceIds:[$target],
+          TimeoutSeconds:60,Parameters:{commands:[.],executionTimeout:["480"]}}' \
+        "$script" > "$tmp/request.json" || return 1
+    # Leave headroom for CLI serialization within 64 KiB.
+    if (( $(wc -c < "$tmp/request.json") > 60000 )); then
+        fail 'SendCommand の送信上限（安全のため JSON 60000 バイト）を超えました。'
+    fi
+    cmd=$("${aws_cli[@]}" ssm send-command --cli-input-json "file://$tmp/request.json" |
+        jq -er '.Command.CommandId') || return 1
+
+    for ((i=0; i<attempts; i++)); do
+        if result=$("${aws_cli[@]}" ssm get-command-invocation --command-id "$cmd" \
+            --instance-id "$target" 2>"$tmp/error"); then
+            state=$(jq -er '.Status' <<<"$result") || return 1
+            case "$state" in
+                Pending|InProgress|Delayed|Cancelling) ;;
+                *)
+                    jq -jr '.StandardOutputContent // ""' <<<"$result"
+                    jq -jr '.StandardErrorContent // ""' <<<"$result" >&2
+                    code=$(jq -er '.ResponseCode' <<<"$result") || return 1
+                    if [[ $code =~ ^[0-9]+$ ]] && ((code <= 255)) &&
+                        [[ $state == Success || $code != 0 ]]; then
+                        return "$code"
+                    fi
+                    printf 'SSM %s (ResponseCode=%s)\n' "$state" "$code" >&2
+                    return 1
+                    ;;
+            esac
+        elif ! grep -q 'InvocationDoesNotExist' "$tmp/error"; then
+            cat "$tmp/error" >&2
+            return 1
+        fi
+        sleep 2
+    done
+    printf 'SSM コマンドの待機上限に達しました (%s)。\n' "$cmd" >&2
+    return 1
+}
+
+boot_time() {
+    printf '%s\n' '(Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime().Ticks' > "$tmp/boot.ps1"
+    invoke "$1" "$tmp/boot.ps1" 10 | tr -d '\r\n'
+}
+
+wait_online() {
+    local target=$1 previous=${2:-} current ping i
+    for ((i=0; i<90; i++)); do
+        ping=$(ping_status "$target")
+        if [[ $ping == Online ]]; then
+            if [[ -z $previous ]] || { current=$(boot_time "$target") &&
+                [[ $current =~ ^[0-9]+$ && $current != "$previous" ]]; }; then
+                printf '%s Online\n' "$target"
+                return
+            fi
+        fi
+        sleep 10
+    done
+    fail 'Online または OS 再起動の待機上限に達しました。status と down で確認してください。'
+}
+
+read_deadline() {
+    cat > "$tmp/deadline.ps1" <<'PS' || return 1
+$ErrorActionPreference = 'Stop'
+$boundary = (Get-ScheduledTask -TaskName WinPolicyLabShutdown).Triggers[0].StartBoundary
+([DateTimeOffset]::Parse($boundary)).UtcDateTime.ToString('o')
+PS
+    invoke "$1" "$tmp/deadline.ps1" 10
+}
+
+# Accept only absolute timestamps from EC2 and PowerShell, never relative dates.
+timestamp_ns() {
+    [[ $1 =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || return 1
+    date -u -d "$1" +%s%N
+}
+
+verify_deadline() {
+    local id=$1 list launch start deadline end now i
+    local attempts=6 max_age_ns=$((8 * 60 * 60 * 1000000000))
+    list=$(instances)
+    launch=$(jq -er --arg id "$id" '.[] | select(.id == $id) | .launch' <<<"$list") ||
+        fail '対象 EC2 の起動時刻を取得できません。'
+    start=$(timestamp_ns "$launch") || fail 'EC2 の起動時刻が不正です。'
+    # SSM may come online before user data has registered the shutdown task.
+    for ((i=1; i<=attempts; i++)); do
+        if deadline=$(read_deadline "$id") && end=$(timestamp_ns "${deadline%$'\r'}"); then
+            now=$(date -u +%s%N)
+            ((now < end && start < end && end <= start + max_age_ns)) ||
+                fail "終了期限が過去、または EC2 起動から 8 時間以内の範囲外です。$deadline"
+            printf '%s 終了期限 %s\n' "$id" "${deadline%$'\r'}"
+            return
+        fi
+        if ((i < attempts)); then sleep 10; fi
+    done
+    fail '終了期限を確認できません。'
+}
+
+status() {
+    local list id ping
+    list=$(instances)
+    if [[ $list == '[]' ]]; then
+        echo '対象インスタンスなし'
+        return
+    fi
+    jq -r '.[] | "\(.id) \(.state) 起動時刻 \(.launch)"' <<<"$list"
+    while read -r id; do
+        [[ -n $id ]] || continue
+        printf '%s 終了期限 ' "$id"
+        ping=$(ping_status "$id")
+        if [[ $ping == Online ]]; then
+            read_deadline "$id"
+        else
+            echo '不明（SSM オフライン）'
+        fi
+    done < <(jq -r '.[] | select(.state=="running") | .id' <<<"$list")
+}
+
+push_files() {
+    local digest
+    (
+        cd "$root"
+        shopt -s nullglob
+        local tools=(tools/*.ps1)
+        ((${#tools[@]})) || fail 'tools/*.ps1 がありません。'
+        [[ ! -L tools ]] || fail 'tools は実ディレクトリにしてください。'
+        find policies src tests "${tools[@]}" Invoke-WinPolicy.ps1 -type f -print0 > "$tmp/files"
+        xargs -0 -r zip -q -X "$tmp/lab.zip" < "$tmp/files"
+    )
+    digest=$(sha256sum "$tmp/lab.zip")
+    {
+        printf "\$expected = '%s'\n" "${digest%% *}"
+        printf "\$encoded = '"
+        base64 -w 0 "$tmp/lab.zip"
+        printf "'\n"
+        cat <<'PS'
+$ErrorActionPreference = 'Stop'
+$zip = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.zip')
+try {
+    [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String($encoded))
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
+        throw 'ZIP SHA256 mismatch'
+    }
+    $destination = 'C:\winpolicy-lab'
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    $allowed = 'S-1-5-32-544', 'S-1-5-18'
+    foreach ($sid in $allowed) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($sid), 'FullControl',
+            'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+    }
+    # CreateDirectory ignores the supplied ACL if the path already exists.
+    $dir = [IO.Directory]::CreateDirectory($destination, $acl)
+    if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Unexpected reparse point'
+    }
+    $actual = $dir.GetAccessControl()
+    if ($actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $allowed -or
+        $actual.GetSecurityDescriptorSddlForm('Access') -cne $acl.GetSecurityDescriptorSddlForm('Access')) {
+        throw 'Unexpected destination owner or permissions'
+    }
+    Expand-Archive -LiteralPath $zip -DestinationPath $destination -Force
+} finally {
+    Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+}
+PS
+    } > "$tmp/push.ps1"
+    invoke "$1" "$tmp/push.ps1"
+}
+
+check_removed() {
+    local i list volumes nics
+    for ((i=0; i<12; i++)); do
+        list=$(instances) || return 1
+        volumes=$("${aws_cli[@]}" ec2 describe-volumes --filters "$project_filter" |
+            jq -ec '[.Volumes[].VolumeId]') || return 1
+        nics=$("${aws_cli[@]}" ec2 describe-network-interfaces --filters "$project_filter" |
+            jq -ec '[.NetworkInterfaces[].NetworkInterfaceId]') || return 1
+        if [[ $list == '[]' && $volumes == '[]' && $nics == '[]' ]]; then
+            echo '対象の EC2・EBS・NIC は残っていません。'
+            return 0
+        fi
+        sleep 5
+    done
+    printf '残存資源 EC2=%s EBS=%s NIC=%s\n' "$list" "$volumes" "$nics" >&2
+    return 1
+}
+
+terminate_tagged() {
+    local list ids
+    local -a targets
+    list=$(instances) || return 1
+    [[ $list != '[]' ]] || return 0
+    ids=$(jq -er '.[] | .id | if test("^i-[a-f0-9]{8,17}$") then . else error("Invalid instance ID") end' <<<"$list") || return 1
+    mapfile -t targets <<<"$ids"
+    "${aws_cli[@]}" ec2 terminate-instances --instance-ids "${targets[@]}"
+}
+
+down() {
+    if session_tf apply false; then
+        check_removed
+    else
+        echo 'Terraform の適用に失敗しました。タグで対象を探して終了します。' >&2
+        terminate_tagged || echo 'タグによる検索または終了に失敗しました。' >&2
+        check_removed || echo '残存資源がないことを確認できませんでした。' >&2
+        echo 'Terraform の state を確認してください。' >&2
+        return 1
+    fi
+}
+
+[[ $action == run || $action == network || $# == 0 ]] || fail '余分な引数があります。'
+case "$action" in
+    network)
+        command=plan
+        if (($#)); then
+            [[ $# == 1 && $1 == --apply ]] || fail '使い方: session.sh network [--apply]'
+            command=apply
+        fi
+        # A repeat setup must never destroy a session using ops credentials.
+        session_tf "$command" false -target=aws_default_security_group.locked \
+            -target=aws_route_table_association.public -target=aws_vpc_security_group_egress_rule.web \
+            -target=aws_launch_template.nic
+        ;;
+    up)
+        list=$(instances)
+        [[ $list == '[]' ]] || fail "既存のインスタンスがあります。$list"
+        cleanup_on_exit=true
+        session_tf apply true
+        id=$(instance_id)
+        wait_online "$id"
+        verify_deadline "$id"
+        cleanup_on_exit=false
+        ;;
+    status) status ;;
+    push)
+        id=$(instance_id)
+        push_files "$id"
+        ;;
+    run)
+        [[ ${1:-} == -- && $# -ge 2 ]] || fail '使い方: session.sh run -- <PowerShell>'
+        shift
+        id=$(instance_id)
+        printf '%s' "$*" > "$tmp/run.ps1"
+        invoke "$id" "$tmp/run.ps1"
+        ;;
+    reboot)
+        id=$(instance_id)
+        before=$(boot_time "$id")
+        [[ $before =~ ^[0-9]+$ ]] || fail 'OS の起動時刻を取得できません。'
+        "${aws_cli[@]}" ec2 reboot-instances --instance-ids "$id"
+        wait_online "$id" "$before"
+        ;;
+    rdp)
+        id=$(instance_id)
+        params=$(jq -nc '{portNumber:["3389"],localPortNumber:["13389"]}')
+        "${aws_cli[@]}" ssm start-session --target "$id" \
+            --document-name AWS-StartPortForwardingSession --parameters "$params"
+        ;;
+    down) down ;;
+    *) fail '使い方: session.sh {network [--apply]|up|status|push|run -- <PowerShell>|reboot|rdp|down}' ;;
+esac

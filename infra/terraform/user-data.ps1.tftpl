@@ -1,0 +1,18 @@
+<powershell>
+$ErrorActionPreference = 'Stop'
+$name = 'WinPolicyLabShutdown'
+try {
+    if (-not (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) {
+        $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+        $deadline = $boot.ToUniversalTime().AddMinutes(${ttl_minutes})
+        $trigger = New-ScheduledTaskTrigger -Once -At $deadline.ToLocalTime()
+        $trigger.StartBoundary = $deadline.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\shutdown.exe" -Argument '/s /f /t 0'
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable
+        Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -User 'SYSTEM' -RunLevel Highest
+    }
+} catch {
+    & "$env:SystemRoot\System32\shutdown.exe" /s /f /t 0
+    throw
+}
+</powershell>
