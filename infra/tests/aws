@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${work:?}" "${scenario:?}"
+[[ $AWS_PROFILE == winpolicy && $1 == --profile && $2 == winpolicy ]]
+[[ $3 == --region && $4 == ap-northeast-1 && $5 == --output && $6 == json ]]
+shift 6
+printf '%s\n' "$*" >> "$work/aws.log"
+case "$1 $2" in
+    'ec2 describe-instances')
+        [[ $4 == Name=tag:Project,Values=winpolicy-lab && $5 == *stopped* ]]
+        if [[ -f $work/active ]]; then
+            printf '{"Reservations":[{"Instances":[{"InstanceId":"i-aaaaaaaa","State":{"Name":"running"},"LaunchTime":"%s"}]}]}\n' "${MOCK_LAUNCH:?}"
+            exit 0
+        fi
+        case $scenario in
+            fallback|terminate_failure)
+                if [[ ! -f $work/terminated ]]; then
+                    echo '{"Reservations":[{"Instances":[{"InstanceId":"i-aaaaaaaa"},{"InstanceId":"i-bbbbbbbb"}]}]}'
+                else
+                    echo '{"Reservations":[]}'
+                fi ;;
+            lookup_failure) exit 23 ;;
+            existing|status|leftover|ping_failure)
+                echo '{"Reservations":[{"Instances":[{"InstanceId":"i-aaaaaaaa","State":{"Name":"running"},"LaunchTime":"2026-01-01T00:00:00Z"}]}]}' ;;
+            denied) exit 23 ;;
+            *) echo '{"Reservations":[]}' ;;
+        esac ;;
+    'ec2 terminate-instances')
+        [[ $3 == --instance-ids ]]
+        [[ $scenario != terminate_failure ]] || exit 23
+        touch "$work/terminated"
+        rm -f "$work/active" ;;
+    'ec2 describe-volumes')
+        [[ $4 == Name=tag:Project,Values=winpolicy-lab ]]
+        if [[ $scenario == volume ]]; then
+            echo '{"Volumes":[{"VolumeId":"vol-test"}]}'
+        else
+            echo '{"Volumes":[]}'
+        fi ;;
+    'ec2 describe-network-interfaces')
+        [[ $4 == Name=tag:Project,Values=winpolicy-lab ]]
+        if [[ $scenario == nic ]]; then
+            echo '{"NetworkInterfaces":[{"NetworkInterfaceId":"eni-test"}]}'
+        else
+            echo '{"NetworkInterfaces":[]}'
+        fi ;;
+    'ssm describe-instance-information')
+        [[ $4 == 'Key=InstanceIds,Values=i-aaaaaaaa' ]]
+        if [[ $scenario == ping_failure ]]; then echo AccessDenied >&2; exit 1; fi
+        if [[ $scenario == offline || ( $scenario == launch && ! -f $work/ping ) ]]; then
+            touch "$work/ping"
+            echo '{"InstanceInformationList":[]}'
+        else
+            echo '{"InstanceInformationList":[{"PingStatus":"Online"}]}'
+        fi ;;
+    'ssm send-command')
+        [[ $3 == --cli-input-json && $4 == file://* ]]
+        cp "${4#file://}" "$work/request"
+        jq -e '.InstanceIds==["i-aaaaaaaa"] and .DocumentName=="AWS-RunPowerShellScript"' "$work/request" >/dev/null
+        echo '{"Command":{"CommandId":"cmd-test"}}' ;;
+    'ssm get-command-invocation')
+        [[ $3 == --command-id && $4 == cmd-test && $5 == --instance-id && $6 == i-aaaaaaaa ]]
+        case "$scenario" in
+            launch|boundary|expired|too_late|malformed|missing|cleanup_failure)
+                jq -e '.Parameters.commands[0] | contains("WinPolicyLabShutdown") and contains("StartBoundary")' "$work/request" >/dev/null
+                if [[ $scenario == missing || $scenario == cleanup_failure ||
+                      ( $scenario == launch && ! -f $work/first ) ]]; then
+                    touch "$work/first"
+                    echo '{"Status":"Failed","ResponseCode":1}'
+                else
+                    printf '{"Status":"Success","StandardOutputContent":"%s\\r\\n","ResponseCode":0}\n' "${MOCK_DEADLINE:?}"
+                fi ;;
+            failure)
+                printf '%s\n' '{"Status":"Failed","StandardOutputContent":"out","StandardErrorContent":"err","ResponseCode":17}' ;;
+            unavailable)
+                echo 'AccessDenied' >&2
+                exit 1 ;;
+            pending) echo '{"Status":"InProgress"}' ;;
+            retry)
+                if [[ ! -f $work/first ]]; then
+                    touch "$work/first"
+                    echo 'InvocationDoesNotExist' >&2
+                    exit 1
+                fi
+                echo '{"Status":"Success","ResponseCode":0}' ;;
+            unchanged)
+                printf '%s\n' '{"Status":"Success","StandardOutputContent":"100","ResponseCode":0}' ;;
+            reboot)
+                jq -e '.Parameters.commands[0] | contains("LastBootUpTime")' "$work/request" >/dev/null
+                if [[ -f $work/old ]]; then
+                    printf '%s\n' '{"Status":"Success","StandardOutputContent":"200\r\n","ResponseCode":0}'
+                else
+                    if [[ -f $work/reboot ]]; then touch "$work/old"; fi
+                    printf '%s\n' '{"Status":"Success","StandardOutputContent":"100\r\n","ResponseCode":0}'
+                fi ;;
+            status)
+                jq -e '.Parameters.commands[0] | contains("StartBoundary")' "$work/request" >/dev/null
+                printf '%s\n' '{"Status":"Success","StandardOutputContent":"2026-01-01T03:00:00Z\n","ResponseCode":0}' ;;
+            *) echo '{"Status":"Success","ResponseCode":0}' ;;
+        esac ;;
+    'ec2 reboot-instances')
+        [[ $3 == --instance-ids && $4 == i-aaaaaaaa ]]
+        touch "$work/reboot" ;;
+    'ssm start-session')
+        [[ $3 == --target && $4 == i-aaaaaaaa && $5 == --document-name ]]
+        [[ $6 == AWS-StartPortForwardingSession && $7 == --parameters ]]
+        jq -e '.=={portNumber:["3389"],localPortNumber:["13389"]}' <<<"$8" >/dev/null ;;
+    *) exit 70 ;;
+esac

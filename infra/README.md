@@ -1,0 +1,60 @@
+# Windows Server 2022 日本語版の検証環境
+
+東京に `t3.medium` を 1 台だけ起動する。公開 IPv4 は外向き通信に使う。受信ルールはゼロ、送信は TCP 80・443 のみ。接続には SSM を使う。暗号化した gp3 30 GiB のルートディスクは終了時に削除される。
+
+**費用の目安**は Windows のインスタンス料金が 1 時間 $0.0728、既定の 3 時間で $0.2184（東京、2026-12-23 確認の提示単価）。EBS、公開 IPv4、データ転送などの料金は別途。CPU クレジットは unlimited で、ベースラインを超えて使い続けた分に追加料金がかかる（T3 は起動時のクレジットが無く、standard では初回の起動が極端に遅くなるため）。作業が終わったら期限前でも `down` する。
+
+## 初回
+
+Linux コンテナで Bash、Terraform 1.6 以上、AWS CLI v2、Session Manager プラグイン、jq、zip、GNU coreutils・findutils を使う。以下はリポジトリのルートで実行する。
+
+1. 管理者が [IAM の手順](iam/README.md)でロールとインスタンスプロファイルを作り、コンテナに `winpolicy` を設定する。既存の `ops` と同じアカウントを使う。
+2. `terraform -chdir=infra/terraform init` で初期化する。
+3. `infra/session.sh network` で Terraform の plan を表示し、対象と変更内容を確認する。この段階では適用しない。
+4. `infra/session.sh network --apply` で専用 VPC、パブリックサブネット、IGW、ルート、空の既定 SG、専用 SG と NIC タグ用の起動テンプレートを作る。どちらも `ops` を使い、対象を絞るため Terraform の `-target` 警告が出る。適用時には計画を再計算し、確認入力を省略する。
+
+**state は 1 つの作業場所だけで使う。** ローカルの `infra/terraform/` に保存され、git worktree を削除すると state も一緒に消える。全撤去まで同じ作業ディレクトリと既定ワークスペースを維持し、state とバックアップは非公開で保管する。別のコピーや端末から並行操作しない。`network` 以外は `winpolicy` を使う。スクリプト内の Terraform 適用は確認入力を省略する。
+
+## 毎回の操作
+
+```bash
+infra/session.sh up
+infra/session.sh status
+infra/session.sh push
+infra/session.sh run -- 'Set-Location C:\winpolicy-lab; Get-ChildItem'
+infra/session.sh reboot
+infra/session.sh status
+infra/session.sh down
+```
+
+- `up` は同じタグの未終了インスタンスがある場合や事前検索に失敗した場合、何も削除せずに中止する。起動を試みた後の失敗時は `down` と同じ片付けを行い、失敗を返す。
+- 起動後は SSM の Online を 10 秒間隔で最大 90 回確認し、終了タスクの期限を最大 6 回、再試行の間隔を 10 秒として読み取る。期限は現在より後で、EC2 の起動時刻（`LaunchTime`）から 8 時間以内である必要がある。`reboot` は Windows の `LastBootUpTime` の変化も確認する。各 API 呼び出しとコマンド実行の時間は待機間隔に含まない。
+- `status` は東京の `Project=winpolicy-lab` を検索し、ID・状態・EC2 起動時刻を表示する。稼働中は SSM でタスクの絶対期限を UTC で読む。オフラインの間は期限不明となる。タスクが見つからない場合は初期化後に再確認し、登録失敗ならすぐ `down` する。
+- `push` には `policies/`、`src/`、`tools/*.ps1`、`tests/`、`Invoke-WinPolicy.ps1` が必要。通常ファイルを ZIP にし、base64 と SHA256 を含む JSON が 60,000 バイトを超えると送信前に中止する。受信側の SHA256 が一致したときだけ `C:\winpolicy-lab` に上書き展開する。作成時に親からの権限継承を切り、Administrators と SYSTEM だけにフルコントロールを付与する。展開先が再解析ポイントの場合や、所有者がこの 2 者以外の場合、権限が想定と異なる場合は中止する。削除済みのファイルは自動で消えない。未追跡のファイルも含むため、対象に秘密情報を置かない。
+- `run --` の後の PowerShell は Bash の単一引用符で囲む。SSM が返す標準出力・標準エラーと終了コードを返す。外部プログラムの終了コードを伝えるには PowerShell 側で `exit $LASTEXITCODE` を使う。出力は SSM の取得上限で切れる場合がある。実行上限は 480 秒、結果取得は 2 秒間隔で最大 300 回。タイムアウトしてもリモート処理が残る場合がある。実行内容は SSM に残るため秘密を渡さない。
+
+### 期限と AMI
+
+既定では Amazon 所有の `Windows_Server-2022-Japanese-Full-Base-*` の最新を使う。版を固定する場合は `TF_VAR_ami_id` に東京の該当 AMI ID を指定する。`TF_VAR_ttl_minutes=60 infra/session.sh up` のように起動時に期限を変更できる（30〜480 の整数、既定 180）。稼働中の AMI や期限は更新しない。
+
+初回の Windows 起動時刻に TTL を足した日時に、SYSTEM のタスク `WinPolicyLabShutdown` が `shutdown.exe /s /f /t 0` を実行する。登録に失敗した場合は直ちに同じコマンドを実行する。OS のシャットダウンで EC2 は終了する。Windows の起動は EC2 の起動より遅れることがあり、TTL が 480 分に近いと `up` の 8 時間の上限を超えて片付けが始まる場合がある。
+
+再起動で期限は延びない。期限を過ぎてから起動した場合は `StartWhenAvailable` により実行可能になり次第動く。停止中や OS 障害時にはタスクが動かないので、費用の上限としては使えない。
+
+## RDP
+
+1. `up` が出力した `ssm_command` で対話シェルを開く。セッション記録や端末録画で入力が保存されない環境で、利用者本人が `net user Administrator *` を実行し、非表示のプロンプトにだけパスワードを 2 回入力する。値をコマンド、スクリプト、チャット、記録に残さない。`run` は使わない。
+2. シェルを終了し、`infra/session.sh rdp` を起動したままにする。SSM で手元の `13389` を Windows の `3389` に転送する。コンテナ内で実行した場合は、開発環境のポート転送機能で手元の localhost にだけ `13389` を転送する。
+3. RDP クライアントで `localhost:13389` に `.\Administrator` として接続する。資格情報は保存しない。終了時はサインアウトし、転送元で Ctrl+C を押す。SG の受信ポートは開けない。
+
+## 消し忘れの確認
+
+作業完了時や自動終了後は `infra/session.sh down` を実行する。`session_active=false` で state を同期し、タグ付きの未終了 EC2（停止中を含む）・EBS・NIC がすべてゼロか最大 12 回確認する。`infra/session.sh status` でも「対象インスタンスなし」を確認する。
+
+**`down` の Terraform 適用に失敗すると、東京で `Project=winpolicy-lab` が付いた未終了の EC2 を state 外も含めてすべて終了する。** `up` 失敗時の自動片付けでも同じ動作になる。別用途の資源にこのタグを付けない。終了要求の後に残存を確認し、残存がなくても state の確認を促して失敗を返す。対象アカウント、ID、使用した state を照合し、失敗の原因を解消して同じ作業場所から `down` を再実行する。残った資源は管理者と東京の EC2 コンソールで用途を確認して撤去する。
+
+`session_active` の既定は `false`。`tfvars` や環境変数で `true` を常設しない。初期設定後の変数指定なしの `terraform apply` は EC2 を片付ける。ネットワークと起動テンプレートは再利用する。全撤去時だけ、`down` 後に同じ state で `terraform -chdir=infra/terraform destroy -var=aws_profile=ops -var=session_active=false` の対象を確認して実行し、最後に IAM を削除する。
+
+## オフライン試験
+
+`infra/tests/run.sh` を実行する。ShellCheck、jq、zip、unzip、GNU の `timeout` などを使用する。AWS CLI・Terraform・sleep は一時ディレクトリの偽物に差し替える。実際の AWS 認可、Windows タスクや RDP の動作は試験対象外。
