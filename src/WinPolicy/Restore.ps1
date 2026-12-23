@@ -191,7 +191,12 @@ function Invoke-RestorePlan {
     }
     if ('audit.csv' -in $Plan.RestoreFiles) { Copy-OriginalFile $Backup $Plan.State 'audit.csv' }
     Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
-    if ('gpt.ini' -in $Plan.RestoreFiles) { Copy-OriginalFile $Backup $Plan.State 'gpt.ini' }
+    if ('gpt.ini' -in $Plan.RestoreFiles) {
+        Copy-OriginalFile $Backup $Plan.State 'gpt.ini'
+        # Once gpt.ini no longer lists the audit extension, the next refresh turns
+        # every audit subcategory off. Let that happen before auditpol /restore.
+        Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
+    }
     if ($Plan.RestoreAudit) {
         $auditPath = Join-Path $Backup 'effective.csv'
         Invoke-Native auditpol.exe @('/restore',"/file:$auditPath") | Out-Null

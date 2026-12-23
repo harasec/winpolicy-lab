@@ -13,6 +13,7 @@ function Test-LocalPolicy($DefinitionPath) {
 function Set-LocalPolicy {
     [CmdletBinding(SupportsShouldProcess)]
     param($DefinitionPath,$BackupPath,$LgpoPath)
+    if ($BackupPath -eq 'record') { Set-Content "$PSScriptRoot/received.txt" $DefinitionPath,$LgpoPath }
     $PSBoundParameters
 }
 function Restore-LocalPolicy {
@@ -35,6 +36,17 @@ function Restore-LocalPolicy {
         $LASTEXITCODE | Should -Be 1
         & $entry -Action Apply 2>$null
         $LASTEXITCODE | Should -Be 1
+    }
+    It 'finds the default files when started with -File' {
+        foreach ($name in 'policies/baseline.json','tools/bin/LGPO.exe') {
+            [void](New-Item -ItemType File -Path (Join-Path $TestDrive $name) -Force)
+        }
+        $program = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        & $program -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $entry -Action Apply -BackupPath record | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $received = @(Get-Content "$folder/received.txt")
+        $received.Count | Should -Be 2
+        foreach ($path in $received) { Test-Path -LiteralPath $path -PathType Leaf | Should -BeTrue }
     }
     It 'accepts Force only for Restore' {
         $options = & $entry -Action Restore -BackupPath save -Force

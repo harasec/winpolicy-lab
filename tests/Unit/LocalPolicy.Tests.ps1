@@ -445,16 +445,17 @@ InModuleScope WinPolicy {
             Test-Path "$script:dir/gpt.ini" | Should -BeFalse
             Test-Path "$script:backup/restoring.xml" | Should -BeFalse
         }
-        It 'decides once before LGPO and gpupdate change gpt.ini' {
+        It 'decides once before LGPO changes gpt.ini' {
             Set-Content "$script:dir/gpt.ini" 'original'
             Mock Invoke-Native {
                 Set-Content "$script:dir/gpt.ini" 'applied'
-            } -ParameterFilter { $Arguments[0] -eq '/force' }
+                Invoke-FixtureNative $Program $Arguments
+            } -ParameterFilter { $Arguments[0] -eq '/t' }
             Set-LocalPolicy $script:def @options
             Mock Invoke-Native {
                 Set-Content "$script:dir/gpt.ini" 'restore'
                 Invoke-FixtureNative $Program $Arguments
-            } -ParameterFilter { $Arguments[0] -in '/force','/t' }
+            } -ParameterFilter { $Arguments[0] -eq '/t' }
             Restore-LocalPolicy @options -WarningAction Stop
             Get-Content "$script:dir/gpt.ini" | Should -Be 'original'
             Restore-LocalPolicy @options -WarningAction Stop
@@ -480,6 +481,28 @@ InModuleScope WinPolicy {
             Get-Content "$script:dir/gpt.ini" | Should -Be 'changed by restore'
             Restore-LocalPolicy @options -WarningAction Stop
             Get-Content "$script:dir/gpt.ini" | Should -Be 'original'
+        }
+        It 'keeps the restored audit settings through the next refresh' {
+            # Windows clears all audit settings when the extension leaves gpt.ini.
+            Mock Invoke-Native {
+                Set-Content "$script:dir/gpt.ini" 'audit extension'
+                Invoke-FixtureNative $Program $Arguments
+            } -ParameterFilter { $Arguments[0] -eq '/ac' }
+            Mock Invoke-Native {
+                $listed = (Test-Path "$script:dir/gpt.ini") -and
+                    (Get-Content "$script:dir/gpt.ini") -eq 'audit extension'
+                if (!$listed -and $script:sim.listed) {
+                    foreach ($guid in @($script:sim.audit.Keys)) { $script:sim.audit[$guid] = 0 }
+                }
+                $script:sim.listed = $listed
+            } -ParameterFilter { $Arguments[0] -eq '/force' }
+            $guids = @($script:items | Where-Object type -eq audit | ForEach-Object { $_.guid })
+            foreach ($guid in $guids) { $script:sim.audit[$guid] = 1 }
+            Set-LocalPolicy $script:def @options
+            Restore-LocalPolicy @options
+            Test-Path "$script:dir/gpt.ini" | Should -BeFalse
+            Invoke-Native gpupdate.exe @('/force') | Out-Null
+            foreach ($guid in $guids) { $script:sim.audit[$guid] | Should -Be 1 }
         }
         It 'includes the backup on refresh failure and restores without a post-apply record' {
             Mock Invoke-Native {

@@ -1,12 +1,15 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][ValidateSet('Test','Apply','Restore')][string]$Action,
-    [string]$DefinitionPath = "$PSScriptRoot/policies/baseline.json",
+    [string]$DefinitionPath,
     [string]$BackupPath,
-    [string]$LgpoPath = "$PSScriptRoot/tools/bin/LGPO.exe",
+    [string]$LgpoPath,
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File.
+if (!$DefinitionPath) { $DefinitionPath = "$PSScriptRoot/policies/baseline.json" }
+if (!$LgpoPath) { $LgpoPath = "$PSScriptRoot/tools/bin/LGPO.exe" }
 try {
     if ($PSBoundParameters.ContainsKey('Force') -and $Action -ne 'Restore') {
         throw '-Force is only valid for Restore.'
