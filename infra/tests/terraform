@@ -3,19 +3,21 @@ set -euo pipefail
 : "${work:?}" "${scenario:?}"
 [[ $1 == "-chdir=$work/repo/infra/terraform" ]]
 shift
-printf '%s\n' "$*" >> "$work/tf.log"
+who=${AWS_ACCESS_KEY_ID:-none}
+who=${who#fake-}
+printf '%s %s\n' "$who" "$*" >> "$work/tf.log"
 case $1 in
     output)
         [[ $AWS_PROFILE == winpolicy && $* == 'output -raw instance_id' ]]
         [[ $scenario != output_failure ]] || exit 1
         echo i-aaaaaaaa ;;
     plan|apply)
-        [[ $* == *"-var=aws_profile=$AWS_PROFILE"* ]]
-        if [[ $AWS_PROFILE == ops ]]; then
+        [[ -z ${AWS_PROFILE:-} ]]
+        if [[ $who == ops ]]; then
             [[ $* == *'-var=session_active=false'* && $* == *'-target=aws_launch_template.nic'* ]]
             [[ $1 == apply || $* != *-auto-approve* ]]
         else
-            [[ $AWS_PROFILE == winpolicy && $1 == apply ]]
+            [[ $who == winpolicy && $1 == apply ]]
             if [[ $* == *'-var=session_active=true'* ]]; then
                 touch "$work/active"
                 [[ $scenario != tf_failure ]] || exit 42

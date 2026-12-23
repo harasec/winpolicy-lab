@@ -1,13 +1,3 @@
-variable "aws_profile" {
-  type    = string
-  default = "winpolicy"
-
-  validation {
-    condition     = contains(["ops", "winpolicy"], var.aws_profile)
-    error_message = "Use ops for network setup or winpolicy for sessions."
-  }
-}
-
 variable "session_active" {
   type    = bool
   default = false

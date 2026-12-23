@@ -20,6 +20,7 @@ echo 'ShellCheck・IAM・ユーザーデータ OK'
 
 work=$(mktemp -d)
 export work AWS_PROFILE=unexpected
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/repo"/{infra/terraform,src,tools,tests,policies}
 cp ../session.sh "$work/repo/infra/"
@@ -43,20 +44,24 @@ check() {
         printf 'NG %s / %s (expected %s, got %s)\n' "$scenario" "$1" "$expected" "$actual" >&2
         exit 1
     fi
+    if grep -q 'fake-' "$work/out" "$work/err"; then
+        printf 'NG %s / %s (credentials printed)\n' "$scenario" "$1" >&2
+        exit 1
+    fi
     printf 'OK %s / %s\n' "$1" "$scenario"
 }
 
 assert_cleanup() {
-    [[ $(grep -c '^apply .*aws_profile=winpolicy -var=session_active=false' "$work/tf.log") == 1 ]]
+    [[ $(grep -c '^winpolicy apply .*-var=session_active=false' "$work/tf.log") == 1 ]]
     grep -q 'ec2 describe-volumes' "$work/aws.log"
     grep -q 'ec2 describe-network-interfaces' "$work/aws.log"
 }
 
 check 0 preview network
-grep -q '^plan .*aws_profile=ops .*target=aws_default_security_group.locked' "$work/tf.log"
+grep -q '^ops plan .*target=aws_default_security_group.locked' "$work/tf.log"
 [[ $(wc -l < "$work/tf.log") == 1 ]]
 check 0 setup network --apply
-grep -q '^apply .*aws_profile=ops .*target=aws_default_security_group.locked' "$work/tf.log"
+grep -q '^ops apply .*target=aws_default_security_group.locked' "$work/tf.log"
 check 1 invalid network --apply extra
 [[ ! -s $work/tf.log ]]
 check 1 invalid network --other
@@ -67,7 +72,7 @@ MOCK_LAUNCH=$(date -u -d "@$start" +%FT%T.000+00:00)
 MOCK_DEADLINE=$(date -u -d "@$((start + 10800))" +%FT%T.0000000Z)
 export MOCK_LAUNCH MOCK_DEADLINE
 check 0 launch up
-grep -q -- '-var=aws_profile=winpolicy -var=session_active=true' "$work/tf.log"
+grep -q '^winpolicy apply .*-var=session_active=true' "$work/tf.log"
 [[ $(grep -c describe-instance-information "$work/aws.log") == 2 ]]
 [[ $(grep -c send-command "$work/aws.log") == 2 && -f $work/active ]]
 MOCK_DEADLINE=$(date -u -d "@$((start + 28800))" +%FT%TZ)
@@ -94,6 +99,8 @@ check 1 existing up
 [[ ! -s $work/tf.log && $(wc -l < "$work/aws.log") == 1 ]]
 check 23 denied up
 [[ ! -s $work/tf.log && $(wc -l < "$work/aws.log") == 1 ]]
+check 1 creds_failure up
+[[ ! -s $work/tf.log ]]
 check 42 tf_failure up
 assert_cleanup
 check 1 output_failure up

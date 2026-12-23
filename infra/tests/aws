@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${work:?}" "${scenario:?}"
+if [[ $1 == configure ]]; then
+    [[ $* == "configure export-credentials --profile $AWS_PROFILE --format env" ]]
+    [[ $scenario != creds_failure ]] || exit 255
+    echo "export AWS_ACCESS_KEY_ID=fake-$AWS_PROFILE"
+    exit 0
+fi
 [[ $AWS_PROFILE == winpolicy && $1 == --profile && $2 == winpolicy ]]
 [[ $3 == --region && $4 == ap-northeast-1 && $5 == --output && $6 == json ]]
 shift 6

@@ -10,8 +10,7 @@ terraform {
 }
 
 provider "aws" {
-  region  = "ap-northeast-1"
-  profile = var.aws_profile
+  region = "ap-northeast-1"
 
   default_tags {
     tags = local.tags

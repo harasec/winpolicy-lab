@@ -30,12 +30,17 @@ fail() {
     exit 1
 }
 
+# Terraform cannot read "aws login" profiles. Pass short-lived credentials to
+# that one child process through its environment and never print them.
 session_tf() {
-    local command=$1 active=$2
+    local command=$1 active=$2 creds
     shift 2
     if [[ $command == apply ]]; then set -- -auto-approve "$@"; fi
-    "${tf[@]}" "$command" -input=false \
-        "-var=aws_profile=$AWS_PROFILE" "-var=session_active=$active" "$@"
+    creds=$(aws configure export-credentials --profile "$AWS_PROFILE" --format env) || return 1
+    (
+        eval "$creds" && unset AWS_PROFILE &&
+            "${tf[@]}" "$command" -input=false "-var=session_active=$active" "$@"
+    )
 }
 
 instances() {

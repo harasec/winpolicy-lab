@@ -13,6 +13,8 @@ Linux コンテナで Bash、Terraform 1.6 以上、AWS CLI v2、Session Manager
 3. `infra/session.sh network` で Terraform の plan を表示し、対象と変更内容を確認する。この段階では適用しない。
 4. `infra/session.sh network --apply` で専用 VPC、パブリックサブネット、IGW、ルート、空の既定 SG、専用 SG と NIC タグ用の起動テンプレートを作る。どちらも `ops` を使い、対象を絞るため Terraform の `-target` 警告が出る。適用時には計画を再計算し、確認入力を省略する。
 
+Terraform は `aws login` 方式のプロファイルを読めない（AWS プロバイダーが `failed to load assume role` で止まる。2026-12-23 に確認）。スクリプトは `aws configure export-credentials` で得た一時的な認証情報を、Terraform の子プロセスの環境変数にだけ渡す。
+
 **state は 1 つの作業場所だけで使う。** ローカルの `infra/terraform/` に保存され、git worktree を削除すると state も一緒に消える。全撤去まで同じ作業ディレクトリと既定ワークスペースを維持し、state とバックアップは非公開で保管する。別のコピーや端末から並行操作しない。`network` 以外は `winpolicy` を使う。スクリプト内の Terraform 適用は確認入力を省略する。
 
 ## 毎回の操作
@@ -53,7 +55,14 @@ infra/session.sh down
 
 **`down` の Terraform 適用に失敗すると、東京で `Project=winpolicy-lab` が付いた未終了の EC2 を state 外も含めてすべて終了する。** `up` 失敗時の自動片付けでも同じ動作になる。別用途の資源にこのタグを付けない。終了要求の後に残存を確認し、残存がなくても state の確認を促して失敗を返す。対象アカウント、ID、使用した state を照合し、失敗の原因を解消して同じ作業場所から `down` を再実行する。残った資源は管理者と東京の EC2 コンソールで用途を確認して撤去する。
 
-`session_active` の既定は `false`。`tfvars` や環境変数で `true` を常設しない。初期設定後の変数指定なしの `terraform apply` は EC2 を片付ける。ネットワークと起動テンプレートは再利用する。全撤去時だけ、`down` 後に同じ state で `terraform -chdir=infra/terraform destroy -var=aws_profile=ops -var=session_active=false` の対象を確認して実行し、最後に IAM を削除する。
+`session_active` の既定は `false`。`tfvars` や環境変数で `true` を常設しない。初期設定後の変数指定なしの `terraform apply` は EC2 を片付ける。ネットワークと起動テンプレートは再利用する。全撤去時だけ、`down` 後に同じ state で次を実行し、対象を確認してから承認する。最後に IAM を削除する。
+
+```bash
+(
+  creds=$(aws configure export-credentials --profile ops --format env) && eval "$creds" && unset AWS_PROFILE &&
+    terraform -chdir=infra/terraform destroy -var=session_active=false
+)
+```
 
 ## オフライン試験
 
