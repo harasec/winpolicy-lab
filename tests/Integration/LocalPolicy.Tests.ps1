@@ -167,17 +167,18 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             foreach ($id in $seeded.Keys) {
                 & $module { param($Item,$Raw) Write-RawValue $Item $Raw } ($items | Where-Object id -eq $id) $seeded[$id]
             }
-            # The export lists the guest by name, and the same run renames that account.
+            # The export lists the guest by name, and the same run renames that account. It also renames
+            # the administrator, which is often the account that has to run the restore.
             Invoke-SeedRight 'SeDenyInteractiveLogonRight = Guest','SeDenyBatchLogonRight = *S-1-5-32-546,*S-1-5-32-551'
             $before = @(Get-Observation 'before' $fixture)
             ($before -match '^right SeDenyInteractiveLogonRight S-1-5-21-[0-9-]+-501$') | Should -Not -BeNullOrEmpty
             @($before -match '^right SeDenyBatchLogonRight ').Count | Should -Be 2
             Assert-RoundTrip $before $fixture {
-                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 16
-                Assert-Applied @(Test-LocalPolicy $fixture) 16
-                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 16
+                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 17
+                Assert-Applied @(Test-LocalPolicy $fixture) 17
+                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 17
                 & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
-                Assert-Applied @(Test-LocalPolicy $fixture) 16
+                Assert-Applied @(Test-LocalPolicy $fixture) 17
                 $expected = ($items | Where-Object id -eq message).value
                 (Test-LocalPolicy $fixture -Include 'message').Actual | Should -BeExactly $expected
                 $updated = @(Get-Observation 'updated' $fixture)

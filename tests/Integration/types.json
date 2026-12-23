@@ -35,6 +35,10 @@
     "name": "NewGuestName", "value": "WinPolicyLabGuest"
   },
   {
+    "id": "administrator", "description": "Administrator alias", "type": "security", "section": "System Access",
+    "name": "NewAdministratorName", "value": "WinPolicyLabAdmin"
+  },
+  {
     "id": "empty", "description": "No assignment", "type": "right", "name": "SeTcbPrivilege", "value": []
   },
   {

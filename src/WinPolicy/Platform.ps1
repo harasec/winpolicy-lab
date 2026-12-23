@@ -6,8 +6,32 @@ function Test-Administrator {
     } finally { $identity.Dispose() }
 }
 
+function Import-NetApi {
+    if ('WinPolicy.NetApi' -as [type]) { return }
+    Add-Type -Namespace WinPolicy -Name NetApi -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("Netapi32.dll")]
+public static extern int NetUserModalsGet(System.IntPtr server, int level, out System.IntPtr buffer);
+[System.Runtime.InteropServices.DllImport("Netapi32.dll")]
+public static extern int NetGetJoinInformation(System.IntPtr server, out System.IntPtr name, out int status);
+[System.Runtime.InteropServices.DllImport("Netapi32.dll")]
+public static extern int NetApiBufferFree(System.IntPtr buffer);
+'@
+}
+
+function Get-JoinStatus {
+    Import-NetApi
+    $name = [IntPtr]::Zero
+    $status = 0
+    $code = [WinPolicy.NetApi]::NetGetJoinInformation([IntPtr]::Zero,[ref]$name,[ref]$status)
+    if ($code -ne 0) { throw "NetGetJoinInformation failed ($code)" }
+    [void][WinPolicy.NetApi]::NetApiBufferFree($name)
+    $status
+}
+
 function Test-DomainMember {
-    (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain
+    # Win32_ComputerSystem fails in the session of an account that this module has just renamed,
+    # which would block the restore. The join status needs no account lookup. 3 means a domain.
+    (Get-JoinStatus) -eq 3
 }
 
 function Test-64BitProcess {
@@ -101,14 +125,7 @@ function Write-RawValue {
 
 # With lockout disabled, secedit may omit the two time intervals.
 function Read-LockoutInterval {
-    if (!('WinPolicy.NetApi' -as [type])) {
-        Add-Type -Namespace WinPolicy -Name NetApi -MemberDefinition @'
-[System.Runtime.InteropServices.DllImport("Netapi32.dll")]
-public static extern int NetUserModalsGet(System.IntPtr server, int level, out System.IntPtr buffer);
-[System.Runtime.InteropServices.DllImport("Netapi32.dll")]
-public static extern int NetApiBufferFree(System.IntPtr buffer);
-'@
-    }
+    Import-NetApi
     $buffer = [IntPtr]::Zero
     $status = [WinPolicy.NetApi]::NetUserModalsGet([IntPtr]::Zero,3,[ref]$buffer)
     if ($status -ne 0) { throw "NetUserModalsGet failed ($status)" }

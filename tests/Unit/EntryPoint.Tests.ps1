@@ -154,6 +154,16 @@ function Export-GpoBackup {
 
 Import-Module "$PSScriptRoot/../../src/WinPolicy/WinPolicy.psd1" -Force
 InModuleScope WinPolicy {
+    Describe 'Domain membership' {
+        It 'reports <Expected> for join status <Status>' -ForEach @(
+            @{Status=0; Expected=$false}, @{Status=1; Expected=$false}, @{Status=2; Expected=$false}, @{Status=3; Expected=$true}
+        ) {
+            $script:join = $Status
+            Mock Get-JoinStatus { $script:join }
+            Test-DomainMember | Should -Be $Expected
+        }
+    }
+
     Describe 'Native process output' {
         BeforeAll {
             $program = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
