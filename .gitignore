@@ -1,0 +1,20 @@
+# Microsoft binaries are downloaded and hash-checked, never committed
+/tools/bin/
+*.zip
+
+# Local policy backups and test output
+/backups/
+/out/
+TestResults*.xml
+coverage*.xml
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+tfplan*
+
+.DS_Store
+.env
