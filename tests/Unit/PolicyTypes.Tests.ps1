@@ -196,7 +196,7 @@ InModuleScope WinPolicy {
             $audit=$script:items[7]
             $audit | Add-Member NoteProperty accept @{include=$true}
             $script:sim.audit[$audit.guid]=2
-            $script:sim.rights.SeDenyNetworkLogonRight='*S-1-1-0'
+            $script:sim.rights.SeDenyNetworkLogonRight='*S-1-5-32-551'
             $script:sim.rights.SeTcbPrivilege='*S-1-1-0'
             Write-FixtureDefinition @(
                 $audit
@@ -208,14 +208,14 @@ InModuleScope WinPolicy {
             $rows=@(Set-LocalPolicy $script:def @options)
             $rows[0].Actual | Should -Be 3
             $rows[1].Actual | Should -BeExactly 'LabGuest'
-            $rows[2].Actual | Should -Contain 'S-1-1-0'
+            $rows[2].Actual | Should -Contain 'S-1-5-32-551'
             $rows[2].Actual | Should -Contain 'S-1-5-32-546'
             $script:sim.inf | Should -Contain '[Privilege Rights]'
             $script:sim.inf | Should -Contain 'SeTcbPrivilege ='
             Restore-LocalPolicy @options
             $script:sim.guest | Should -BeExactly 'Guest'
             $script:sim.rights.SeTcbPrivilege | Should -Be '*S-1-1-0'
-            $script:sim.rights.SeDenyNetworkLogonRight | Should -Be '*S-1-1-0'
+            $script:sim.rights.SeDenyNetworkLogonRight | Should -Be '*S-1-5-32-551'
             $script:sim.inf | Should -Contain 'SeDenyBatchLogonRight ='
             $script:sim.audit[$audit.guid] | Should -Be 2
             $script:sim.guest='guest'
@@ -233,7 +233,7 @@ InModuleScope WinPolicy {
         }
         It 'checks one-sided bounds, alternative sets and typed System Access values' {
             $item=@{id='s';description='s';type='security';section='System Access';name='MinimumPasswordLength';value=8}
-            foreach ($bound in @(@{min=8},@{max=8})) {
+            foreach ($bound in @(@{min=8},@{min=0;max=8})) {
                 $item.accept=$bound
                 Write-FixtureDefinition $item
                 (Test-LocalPolicy $script:def).InDesiredState | Should -BeTrue
@@ -269,7 +269,8 @@ InModuleScope WinPolicy {
                 foreach ($line in $lines) {
                     if ($line -match '^MACHINE\\K\\Message=7,(.+)$') {
                         $script:sim.message=$Matches[1]
-                        $script:sim.registry.Message.Value=$Matches[1]
+                        # Windows adds a terminator to strings written with template type 7.
+                        $script:sim.registry.Message.Value=$Matches[1]+"`0"
                     }
                     if ($line -eq 'MACHINE\K\Labels=7,one,two') { $script:sim.registry.Labels.Value=@('two','one') }
                 }

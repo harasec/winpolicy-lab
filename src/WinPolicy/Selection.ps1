@@ -55,6 +55,9 @@ function Read-ExceptionMap {
 
 function Get-SelectedPolicy {
     param($Path, $Options, [switch]$ReportExceptions)
+    foreach ($label in $Options.Profile) {
+        if ($label -isnot [string]) { throw 'Use strings for -Profile. Quote numeric names.' }
+    }
     $items = @(Read-ProfileDefinition $Path $Options.Profile)
     # Validate exclusions against the full profile even if Include narrows this run.
     $included = Get-SelectorMap $items $Options 'Include'

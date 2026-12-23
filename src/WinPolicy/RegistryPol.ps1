@@ -111,7 +111,8 @@ function Get-PolicyState {
     if (!$record -or $record.Name.StartsWith('**')) { return @{Exists=$false} }
     if ($record.Type -notin 1,2,4,7) { return @{Exists=$true} }
     # Do not let malformed data compare equal after decoding.
-    $null = ConvertTo-LgpoValue $record
+    try { $null = ConvertTo-LgpoValue $record }
+    catch { throw "Invalid registry.pol record for $($Item.id) in $($Item.key): $_" }
     Get-PolicyRawValue $record
 }
 

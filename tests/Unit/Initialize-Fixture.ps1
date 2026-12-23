@@ -25,9 +25,13 @@ Mock Get-FileHash {
 } -ParameterFilter { $LiteralPath -eq $script:exe }
 Mock Read-RawValue {
     if ($UserSid) { return $script:sim.hives[$UserSid] }
-    if ($script:sim.registry.ContainsKey($Item.name)) { return $script:sim.registry[$Item.name] }
+    $found = $script:sim.registry[$Item.name]
+    # Values written through a policy tool remember their key. Seeded values match any key.
+    if ($found -and (!$found.Key -or $found.Key -eq $Item.key)) { return $found }
     [pscustomobject]@{Exists=$false; Kind=$null; Value=$null}
 }
-Mock Write-RawValue { $script:sim.registry[$Item.name] = $State }
+Mock Write-RawValue {
+    $script:sim.registry[$Item.name] = @{Exists=$State.Exists; Kind=$State.Kind; Value=$State.Value; Key=$Item.key}
+}
 Mock Invoke-Native { Invoke-FixtureNative $Program $Arguments }
 [void][IO.Directory]::CreateDirectory("$script:dir/Machine")

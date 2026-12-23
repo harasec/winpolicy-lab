@@ -13,7 +13,7 @@ function Test-LocalPolicy {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
-        [ValidateNotNullOrEmpty()][string[]]$Profile,
+        [ValidateNotNullOrEmpty()][object[]]$Profile,
         [object[]]$Include,
         [object[]]$Exclude,
         [ValidateNotNullOrEmpty()][string]$ExceptionPath,
@@ -38,7 +38,7 @@ function Backup-LocalPolicy {
     param(
         [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
         [Parameter(Mandatory,Position=1)][string]$Path,
-        [ValidateNotNullOrEmpty()][string[]]$Profile,
+        [ValidateNotNullOrEmpty()][object[]]$Profile,
         [object[]]$Include,
         [object[]]$Exclude,
         [ValidateNotNullOrEmpty()][string]$ExceptionPath
@@ -82,7 +82,7 @@ function Set-LocalPolicy {
         [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
         [Parameter(Mandatory,Position=1)][string]$BackupPath,
         [Parameter(Mandatory,Position=2)][string]$LgpoPath,
-        [ValidateNotNullOrEmpty()][string[]]$Profile,
+        [ValidateNotNullOrEmpty()][object[]]$Profile,
         [object[]]$Include,
         [object[]]$Exclude,
         [ValidateNotNullOrEmpty()][string]$ExceptionPath
@@ -92,6 +92,7 @@ function Set-LocalPolicy {
     $before = @(Get-PolicyResult $items)
     $ids = @($before | Where-Object { !$_.InDesiredState } | ForEach-Object { $_.Id })
     if (!$ids.Count) { return $before }
+    Assert-LogonAccess @($items | Where-Object { $_.id -in $ids }) $before
     if (!$PSCmdlet.ShouldProcess('Local computer', "Apply $($ids -join ', ')")) { return }
     $ConfirmPreference = 'None'
     $exe = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LgpoPath)

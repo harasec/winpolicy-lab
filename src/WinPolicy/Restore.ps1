@@ -100,6 +100,7 @@ function Get-RestorePlan {
     # Older backups predate USER_RIGHTS and cannot contain right items.
     $savedSecurity = Read-Security "$Backup/security.inf" -AllowMissingRights:($items.type -notcontains 'right')
     $original = Get-CompleteSecurity $savedSecurity $security $state.Intervals
+    $original.Rights = Import-SavedRight $security $state.Rights
     $policy = @{Entries=@(); Records=@()}
     if ($keys.Count) { $policy = Read-PolicyBackup $Backup $keys $Exe $Temp }
     $inf = @()
@@ -127,7 +128,7 @@ function Repair-RawValue {
     param($Plan)
     foreach ($item in $Plan.RawItems) {
         if ($Plan.Managed.ContainsKey($item.id)) { continue }
-        if ($item.type -eq 'security' -and $Plan.Security.ContainsKey("MACHINE\$($item.key)\$($item.name)")) { continue }
+        # A template can store a value differently from the original, such as with an extra terminator.
         $saved = $Plan.State.Raw[$item.id]
         if (!(Test-RawEquality (Read-RawValue $item) $saved)) { Write-RawValue $item $saved }
     }
@@ -152,7 +153,7 @@ function Confirm-Restoration {
     $security = Get-CompleteSecurity $current.Security $Plan.SecurityItems
     $system = @($Plan.SecurityItems | Where-Object section -eq 'System Access')
     foreach ($name in Get-RestoredSystemName $system) {
-        if ($security[$name] -cne $Plan.Security[$name]) { $differences += $name }
+        if (![string]::Equals($security[$name],$Plan.Security[$name],[StringComparison]::Ordinal)) { $differences += $name }
     }
     foreach ($item in $Plan.SecurityItems | Where-Object type -eq right) {
         $expected = @(Get-RightAssignment $Plan.Security $item.name)

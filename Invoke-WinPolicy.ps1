@@ -5,7 +5,7 @@ param(
     [string]$BackupPath,
     [string]$LgpoPath,
     [switch]$Force,
-    [string[]]$Profile,
+    [object[]]$Profile,
     [object[]]$Include,
     [object[]]$Exclude,
     [string]$ExceptionPath,

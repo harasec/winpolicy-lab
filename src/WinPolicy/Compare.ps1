@@ -34,14 +34,22 @@ function Test-Acceptance {
         }
         return $false
     }
-    if ($null -ne $rule.not) { return $Actual -is [string] -and $Actual -notin $rule.not }
+    if ($null -ne $rule.not) {
+        if ($Actual -isnot [string]) { return $false }
+        foreach ($excluded in $rule.not) {
+            if ($Actual.Equals($excluded,[StringComparison]::OrdinalIgnoreCase)) { return $false }
+        }
+        return $true
+    }
+    # secedit exports "never" as -1, which would satisfy any upper bound.
+    if ($Actual -lt 0) { return $false }
     ($null -eq $rule.min -or $Actual -ge $rule.min) -and ($null -eq $rule.max -or $Actual -le $rule.max)
 }
 
 function Test-EmptyMultiString {
     param($Raw)
     $Raw.Kind -eq 'MultiString' -and ($Raw.Value.Count -eq 0 -or
-        ($Raw.Value.Count -eq 1 -and $Raw.Value[0] -ceq ''))
+        ($Raw.Value.Count -eq 1 -and $Raw.Value[0].Length -eq 0))
 }
 
 function ConvertTo-RegistryObservation {

@@ -51,6 +51,8 @@ function Assert-Acceptance {
         foreach ($field in $fields) {
             if ($field -notin 'min','max' -or !(Test-Integer $rule.$field)) { throw $errorText }
         }
+        # Zero often disables a System Access setting, so make the author decide about it.
+        if ($Item.section -eq 'System Access' -and 'min' -notin $fields) { throw "$errorText. Add min." }
     } elseif ($fields.Count -ne 1) { throw $errorText }
     elseif ('oneOf' -in $fields) {
         if ($rule.oneOf -isnot [array]) { throw $errorText }
@@ -58,6 +60,9 @@ function Assert-Acceptance {
     } elseif ('include' -in $fields) {
         if ($Item.type -notin 'audit','right' -or $rule.include -isnot [bool] -or !$rule.include) {
             throw $errorText
+        }
+        if (($Item.type -eq 'audit' -and $Item.value -eq 0) -or ($Item.type -eq 'right' -and !$Item.value.Count)) {
+            throw "$errorText. An empty target is always included."
         }
     } elseif ('not' -in $fields) {
         if ($Item.value -isnot [string] -or $rule.not -isnot [array]) { throw $errorText }
@@ -72,6 +77,8 @@ function Assert-Acceptance {
 function Test-RegistryKey {
     param($Key)
     if ($Key -isnot [string] -or $Key -match '\A;|[\x00-\x1f]') { return $false }
+    # Keys are relative to the hive. A repeated hive name would address a key that never exists.
+    if ($Key -match '\A(HK(LM|CU|U|CR|CC)|HKEY_[^\\]*|MACHINE):?(\\|\z)') { return $false }
     # LGPO text treats a leading semicolon as a comment and trims whitespace.
     foreach ($part in $Key.Split('\')) {
         if (!$part.Length -or $part -ne $part.Trim() -or $part -in '.','..') { return $false }
@@ -108,7 +115,7 @@ function Assert-PolicyItem {
         }
     } else {
         $allowed += 'name'
-        if ($Item.name -isnot [string] -or !$Item.name.Length -or $Item.name -match '[\r\n\x00]|\A\*\*') {
+        if ($Item.name -isnot [string] -or !$Item.name.Length -or $Item.name -match '[\r\n\x00]|\A(\*\*|;|\s|\(default\)\z)|\s\z') {
             throw "Invalid name for $id"
         }
         if ($Item.type -eq 'right' -and $Item.name -notin $script:knownRights) { throw "Unknown right for $id" }

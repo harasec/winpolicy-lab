@@ -110,10 +110,12 @@ function Invoke-FixtureNative($Program,$Arguments) {
                         $kind = @{SZ='String';EXSZ='ExpandString';MULTISZ='MultiString'}[$Matches[1]]
                         $value = ConvertFrom-FixtureText $Matches[2]
                         if ($kind -eq 'MultiString') { $value = $value.Split([char]0,[StringSplitOptions]::RemoveEmptyEntries) }
-                        $script:sim.registry[$data[$i+2]] = [pscustomobject]@{Exists=$true; Kind=$kind; Value=$value}
+                        $script:sim.registry[$data[$i+2]] = [pscustomobject]@{
+                            Exists=$true; Kind=$kind; Value=$value; Key=$data[$i+1]
+                        }
                     } elseif ($action -match '^DWORD:(\d+)$') {
                         $script:sim.registry[$data[$i+2]] = [pscustomobject]@{
-                            Exists=$true; Kind='DWord'; Value=[int]$Matches[1]
+                            Exists=$true; Kind='DWord'; Value=[int]$Matches[1]; Key=$data[$i+1]
                         }
                     }
                 }

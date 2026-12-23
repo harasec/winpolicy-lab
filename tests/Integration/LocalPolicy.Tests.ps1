@@ -83,6 +83,14 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                 Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
             } $Text $exe "$TestDrive/seed.txt"
         }
+        function Invoke-SeedRight($Line) {
+            & $module {
+                param($Line,$Exe,$File)
+                $header = '[Unicode]','Unicode=yes','[Version]','signature="$CHICAGO$"','Revision=1','[Privilege Rights]'
+                Write-UnicodePolicy $File (@($header) + $Line)
+                Invoke-Lgpo $Exe @('/s',$File) | Out-Null
+            } $Line $exe "$TestDrive/seed.inf"
+        }
         function Assert-Restored($Before,$Label,$DefinitionPath) {
             $after = @(Get-Observation $Label $DefinitionPath)
             # An empty registry.pol can remain. Compare its records, not its file hash.
@@ -139,30 +147,76 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         }
         # Windows stores a blank message as a lone terminator, which must not count as set.
         ($initial | Where-Object Id -eq message).Status | Should -Be 'NonCompliant'
-        $obsolete = & $module { param($Path) Read-Definition $Path | Where-Object id -eq obsolete } $fixture
-        $original = & $module { param($Item) Read-RawValue $Item } $obsolete
-        # Seed a live value so DELETE must run even on a clean machine.
+        $items = @(& $module { param($Path) Read-Definition $Path } $fixture)
+        $seeded = @{obsolete='old'; message='Original notice'}
+        $original = @{}
+        foreach ($id in $seeded.Keys) {
+            $original[$id] = & $module { param($Item) Read-RawValue $Item } ($items | Where-Object id -eq $id)
+        }
+        $denied = @(($initial | Where-Object Id -eq 'deny-interactive').Actual)
         Invoke-WithCleanup {
-            & $module {
-                param($Item)
-                Write-RawValue $Item @{Exists=$true;Kind='String';Value='old'}
-            } $obsolete
+            # Seed a live value so DELETE must run even on a clean machine, and a message without the
+            # extra terminator that the security template adds.
+            foreach ($id in $seeded.Keys) {
+                & $module {
+                    param($Item,$Text)
+                    Write-RawValue $Item @{Exists=$true;Kind='String';Value=$Text}
+                } ($items | Where-Object id -eq $id) $seeded[$id]
+            }
+            # The export lists the guest by name, and the same run renames that account.
+            Invoke-SeedRight 'SeDenyInteractiveLogonRight = Guest'
             $before = @(Get-Observation 'before' $fixture)
+            ($before -match '^right SeDenyInteractiveLogonRight S-1-5-21-[0-9-]+-501$') | Should -Not -BeNullOrEmpty
             Assert-RoundTrip $before $fixture {
-                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 15
-                Assert-Applied @(Test-LocalPolicy $fixture) 15
-                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 15
+                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 16
+                Assert-Applied @(Test-LocalPolicy $fixture) 16
+                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 16
                 & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
-                Assert-Applied @(Test-LocalPolicy $fixture) 15
-                $row = Test-LocalPolicy $fixture -Include 'message'
-                $row.Actual | Should -BeExactly 'Sample lab message'
+                Assert-Applied @(Test-LocalPolicy $fixture) 16
+                $expected = ($items | Where-Object id -eq message).value
+                (Test-LocalPolicy $fixture -Include 'message').Actual | Should -BeExactly $expected
                 $updated = @(Get-Observation 'updated' $fixture)
                 ($updated -match ' \*\*DEL\.OBSOLETE delete$') | Should -Not -BeNullOrEmpty
             }
         } {
-            & $module { param($Item,$Raw) Write-RawValue $Item $Raw } $obsolete $original
+            foreach ($id in $seeded.Keys) {
+                & $module { param($Item,$Raw) Write-RawValue $Item $Raw } ($items | Where-Object id -eq $id) $original[$id]
+            }
+            Invoke-SeedRight (& $module {
+                param($Members)
+                Format-RightAssignment 'SeDenyInteractiveLogonRight' $Members
+            } $denied)
         }
         Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
+    It 'evaluates user policies in every loaded profile' {
+        $path = 'Software\Policies\WinPolicyLab'
+        $fixture = Join-Path $TestDrive 'user.json'
+        $item = @{id='user'; description='fixture'; type='registry'; scope='user'; key=$path; name='Flag'; kind='DWORD'; value=1}
+        ConvertTo-Json -InputObject @($item) | Set-Content $fixture -Encoding UTF8
+        $users = [Microsoft.Win32.Registry]::Users
+        $sids = @($users.GetSubKeyNames() -match '\AS-1-(5-21|12-1)(-[0-9]+)+\z')
+        $sids.Count | Should -BeGreaterThan 0
+        foreach ($sid in $sids) {
+            $existing = $users.OpenSubKey("$sid\$path")
+            if ($existing) { $existing.Dispose(); throw "Unexpected key in $sid." }
+        }
+        function Write-UserFlag($Sid, $Value) {
+            $key = $users.CreateSubKey("$Sid\$path")
+            try { $key.SetValue('Flag', $Value, 'DWord') } finally { $key.Dispose() }
+        }
+        Invoke-WithCleanup {
+            (Test-LocalPolicy $fixture -Effective).Status | Should -Be 'NonCompliant'
+            foreach ($sid in $sids) { Write-UserFlag $sid 1 }
+            $row = Test-LocalPolicy $fixture -Effective
+            $row.Status | Should -Be 'Compliant'
+            @($row.Actual) -join ',' | Should -Be '1'
+            Write-UserFlag $sids[-1] 0
+            (Test-LocalPolicy $fixture -Effective).Status | Should -Be 'NonCompliant'
+        } {
+            foreach ($sid in $sids) { $users.DeleteSubKeyTree("$sid\$path", $false) }
+        }
     }
 
     It 'restores existing typed records and deletion directives under a changed key' {

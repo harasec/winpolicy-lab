@@ -121,18 +121,22 @@ function Save-Snapshot {
     $security = @($Items | Where-Object { $_.type -in 'security','right' -and $_.id -in $Changed })
     $complete = Get-CompleteSecurity $effective.Security $security
     Get-SecurityTemplate $security $complete | Out-Null
+    $rights = Get-ResolvedRight $security $effective.Security
     $intervals = @{LockoutDuration=$complete.LockoutDuration; ResetLockoutCount=$complete.ResetLockoutCount}
     ConvertTo-Json -InputObject @($Items) -Depth 5 | Set-Content -LiteralPath "$Path/definition.json" -Encoding UTF8
-    [pscustomobject]@{Identity=(Get-MachineIdentity); Files=$files; Raw=$raw; Intervals=$intervals; Changed=@($Changed)} |
-        Export-Clixml -LiteralPath "$Path/state.xml" -Depth 8 -NoClobber
+    [pscustomobject]@{
+        Identity=(Get-MachineIdentity); Files=$files; Raw=$raw; Intervals=$intervals; Rights=$rights; Changed=@($Changed)
+    } | Export-Clixml -LiteralPath "$Path/state.xml" -Depth 8 -NoClobber
 }
 
 function Test-RawEquality {
     param($Left, $Right)
     if (!$Left.Exists -or !$Right.Exists) { return $Left.Exists -eq $Right.Exists }
     if ((Test-EmptyMultiString $Left) -and (Test-EmptyMultiString $Right)) { return $true }
-    $Left.Kind -eq $Right.Kind -and
-        (ConvertTo-Json -InputObject $Left.Value -Compress) -ceq (ConvertTo-Json -InputObject $Right.Value -Compress)
+    # -ceq ignores zero-width characters and equates composed with decomposed text.
+    $Left.Kind -eq $Right.Kind -and [string]::Equals(
+        (ConvertTo-Json -InputObject $Left.Value -Compress),
+        (ConvertTo-Json -InputObject $Right.Value -Compress), [StringComparison]::Ordinal)
 }
 
 function Get-LocalFileState {

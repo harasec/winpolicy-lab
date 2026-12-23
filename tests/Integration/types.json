@@ -1,7 +1,7 @@
 [
   {
     "id": "title", "description": "Sample title", "type": "registry",
-    "key": "Software\\Policies\\WinPolicyLab", "name": "Title", "kind": "SZ", "value": "Example"
+    "key": "Software\\Policies\\WinPolicyLab", "name": "Title", "kind": "SZ", "value": "A, B; \"C\" 日本語"
   },
   {
     "id": "list", "description": "Sample list", "type": "registry",
@@ -18,7 +18,7 @@
   {
     "id": "caption", "description": "Sample caption", "type": "security", "section": "Registry Values",
     "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
-    "name": "LegalNoticeCaption", "kind": "SZ", "value": "Example"
+    "name": "LegalNoticeCaption", "kind": "SZ", "value": "A, B; \"C\" 日本語"
   },
   {
     "id": "labels", "description": "Sample labels", "type": "security", "section": "Registry Values",
@@ -27,8 +27,8 @@
   {
     "id": "message", "description": "Sample message", "type": "security", "section": "Registry Values",
     "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
-    "name": "LegalNoticeText", "kind": "SZ", "templateKind": "MULTI_SZ", "value": "Sample lab message",
-    "accept": {"not": [""]}
+    "name": "LegalNoticeText", "kind": "SZ", "templateKind": "MULTI_SZ", "value": "Sample, lab; message 日本語",
+    "accept": {"not": ["", "Original notice"]}
   },
   {
     "id": "guest", "description": "Guest alias", "type": "security", "section": "System Access",
@@ -44,6 +44,10 @@
   {
     "id": "deny-service", "description": "Additional assignment", "type": "right",
     "name": "SeDenyServiceLogonRight", "value": ["S-1-5-32-546"], "accept": {"include": true}
+  },
+  {
+    "id": "deny-interactive", "description": "Replace an account assigned by name", "type": "right",
+    "name": "SeDenyInteractiveLogonRight", "value": ["S-1-5-32-546"]
   },
   {
     "id": "limit", "description": "Sample interval", "type": "registry",
