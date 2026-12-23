@@ -3,6 +3,12 @@ variable "session_active" {
   default = false
 }
 
+variable "domain" {
+  description = "Start a domain controller and a member server instead of one server."
+  type        = bool
+  default     = false
+}
+
 variable "ami_id" {
   type    = string
   default = null

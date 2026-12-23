@@ -1,8 +1,8 @@
 # Windows Server 2022 日本語版の検証環境
 
-東京に `t3.medium` を 1 台だけ起動する。公開 IPv4 は外向き通信に使う。受信ルールはゼロ、送信は TCP 80・443 のみ。接続には SSM を使う。暗号化した gp3 30 GiB のルートディスクは終了時に削除される。
+東京に `t3.medium` を 1 台、ドメインを試すときは 2 台起動する。公開 IPv4 は外向き通信に使う。インターネットからの受信はゼロ、外への送信は TCP 80・443 のみ。接続には SSM を使う。暗号化した gp3 30 GiB のルートディスクは終了時に削除される。
 
-**費用の目安**は Windows のインスタンス料金が 1 時間 $0.0728、既定の 3 時間で $0.2184（東京、2026-12-23 確認の提示単価）。EBS、公開 IPv4、データ転送などの料金は別途。CPU クレジットは unlimited で、ベースラインを超えて使い続けた分に追加料金がかかる（T3 は起動時のクレジットが無く、standard では初回の起動が極端に遅くなるため）。作業が終わったら期限前でも `down` する。
+**費用の目安**は Windows のインスタンス料金が 1 時間 $0.0728、既定の 3 時間で $0.2184。2 台ならその 2 倍（東京、2026-12-23 確認の提示単価）。EBS、公開 IPv4、データ転送などの料金は別途。CPU クレジットは unlimited で、ベースラインを超えて使い続けた分に追加料金がかかる（T3 は起動時のクレジットが無く、standard では初回の起動が極端に遅くなるため）。作業が終わったら期限前でも `down` する。
 
 ## 初回
 
@@ -11,7 +11,7 @@ Linux コンテナで Bash、Terraform 1.6 以上、AWS CLI v2、Session Manager
 1. 管理者が [IAM の手順](iam/README.md)でロールとインスタンスプロファイルを作り、コンテナに `winpolicy` を設定する。既存の `ops` と同じアカウントを使う。
 2. `terraform -chdir=infra/terraform init` で初期化する。
 3. `infra/session.sh network` で Terraform の plan を表示し、対象と変更内容を確認する。この段階では適用しない。
-4. `infra/session.sh network --apply` で専用 VPC、パブリックサブネット、IGW、ルート、空の既定 SG、専用 SG と NIC タグ用の起動テンプレートを作る。どちらも `ops` を使い、対象を絞るため Terraform の `-target` 警告が出る。適用時には計画を再計算し、確認入力を省略する。
+4. `infra/session.sh network --apply` で専用 VPC、パブリックサブネット、IGW、ルート、空の既定 SG、専用 SG 2 つと NIC タグ用の起動テンプレートを作る。どちらも `ops` を使い、対象を絞るため Terraform の `-target` 警告が出る。適用時には計画を再計算し、確認入力を省略する。
 
 Terraform は `aws login` 方式のプロファイルを読めない（AWS プロバイダーが `failed to load assume role` で止まる。2026-12-23 に確認）。スクリプトは `aws configure export-credentials` で得た一時的な認証情報を、Terraform の子プロセスの環境変数にだけ渡す。
 
@@ -32,8 +32,8 @@ infra/session.sh down
 - `up` は同じタグの未終了インスタンスがある場合や事前検索に失敗した場合、何も削除せずに中止する。起動を試みた後の失敗時は `down` と同じ片付けを行い、失敗を返す。
 - 起動後は SSM の Online を 10 秒間隔で最大 90 回確認し、終了タスクの期限を最大 6 回、再試行の間隔を 10 秒として読み取る。期限は現在より後で、EC2 の起動時刻（`LaunchTime`）から 8 時間以内である必要がある。`reboot` は Windows の `LastBootUpTime` の変化も確認する。各 API 呼び出しとコマンド実行の時間は待機間隔に含まない。
 - `status` は東京の `Project=winpolicy-lab` を検索し、ID・状態・EC2 起動時刻を表示する。稼働中は SSM でタスクの絶対期限を UTC で読む。オフラインの間は期限不明となる。タスクが見つからない場合は初期化後に再確認し、登録失敗ならすぐ `down` する。
-- `push` には `policies/`、`src/`、`tools/*.ps1`、`tests/`、`Invoke-WinPolicy.ps1` が必要。通常ファイルを ZIP にし、base64 と SHA256 を含む JSON が 60,000 バイトを超えると送信前に中止する。受信側の SHA256 が一致したときだけ `C:\winpolicy-lab` に上書き展開する。作成時に親からの権限継承を切り、Administrators と SYSTEM だけにフルコントロールを付与する。展開先が再解析ポイントの場合や、所有者がこの 2 者以外の場合、権限が想定と異なる場合は中止する。削除済みのファイルは自動で消えない。未追跡のファイルも含むため、対象に秘密情報を置かない。
-- `run --` の後の PowerShell は Bash の単一引用符で囲む。SSM が返す標準出力・標準エラーと終了コードを返す。外部プログラムの終了コードを伝えるには PowerShell 側で `exit $LASTEXITCODE` を使う。出力は SSM の取得上限で切れる場合がある。実行上限は 480 秒、結果取得は 2 秒間隔で最大 300 回。タイムアウトしてもリモート処理が残る場合がある。実行内容は SSM に残るため秘密を渡さない。
+- `push` には `policies/`、`src/`、`tools/*.ps1`、`tests/`、`Invoke-WinPolicy.ps1` が必要。単体試験（`tests/Unit/`）は送らない。通常ファイルを ZIP にし、base64 と SHA256 を含む JSON が 60,000 バイトを超えると送信前に中止する。受信側の SHA256 が一致したときだけ `C:\winpolicy-lab` に上書き展開する。作成時に親からの権限継承を切り、Administrators と SYSTEM だけにフルコントロールを付与する。展開先が再解析ポイントの場合や、所有者がこの 2 者以外の場合、権限が想定と異なる場合は中止する。削除済みのファイルは自動で消えない。未追跡のファイルも含むため、対象に秘密情報を置かない。
+- `run --` の後の PowerShell は Bash の単一引用符で囲む。SSM が返す標準出力・標準エラーと終了コードを返す。外部プログラムの終了コードを伝えるには PowerShell 側で `exit $LASTEXITCODE` を使う。出力は SSM の取得上限で切れる場合がある。実行上限は 1200 秒、結果取得は 2 秒間隔で最大 660 回。タイムアウトしてもリモート処理が残る場合がある。実行内容は SSM に残るため秘密を渡さない。
 
 ### 期限と AMI
 
@@ -43,9 +43,28 @@ infra/session.sh down
 
 再起動で期限は延びない。期限を過ぎてから起動した場合は `StartWhenAvailable` により実行可能になり次第動く。停止中や OS 障害時にはタスクが動かないので、費用の上限としては使えない。
 
+## ドメインを試すとき
+
+```bash
+infra/session.sh up --domain
+infra/domain.sh
+infra/session.sh run dc -- 'Get-ADDomain'
+infra/session.sh push member
+infra/session.sh run member -- 'gpresult /r /scope computer'
+infra/session.sh down
+```
+
+- `up --domain` は、ドメインコントローラー（`dc`）とメンバーサーバー（`member`）を起動する。2 台の間だけは、専用 SG がすべての通信を許可する。この SG は 1 台のときには付かない。
+- `domain.sh` は `lab.test` のフォレストを作り、メンバーサーバーを `OU=Servers` に参加させる。オフライン参加（`djoin`）を使うので、管理者のパスワードは要らない。参加用の情報は画面に出さないが、SSM のコマンド履歴とメンバーサーバーのログには残る。2 台を消せば使えなくなる。
+- 2026-12-23 の実績では、2 台の起動に約 2 分、`domain.sh` に約 8 分かかった。
+- 途中で失敗したら、原因を直して `domain.sh` をもう一度実行する。済んだ手順は飛ばすので、2 台を作り直さなくてよい。
+- 以前の版で `network --apply` を済ませた環境では、`up` の前にもう一度実行する。専用 SG が 1 つ増えている。
+- 2 台のときは、`push`、`run`、`reboot`、`rdp` に `dc` か `member` を付ける。付けないとエラーになる。
+- メンバーサーバーの DNS は DC に向く。DC を先に止めると、メンバーサーバーは SSM につながらなくなる。消すのは `down` で一度に行う。
+
 ## RDP
 
-1. `up` が出力した `ssm_command` で対話シェルを開く。セッション記録や端末録画で入力が保存されない環境で、利用者本人が `net user Administrator *` を実行し、非表示のプロンプトにだけパスワードを 2 回入力する。値をコマンド、スクリプト、チャット、記録に残さない。`run` は使わない。
+1. `up` が出力した `ssm_commands` で対話シェルを開く。セッション記録や端末録画で入力が保存されない環境で、利用者本人が `net user Administrator *` を実行し、非表示のプロンプトにだけパスワードを 2 回入力する。値をコマンド、スクリプト、チャット、記録に残さない。`run` は使わない。
 2. シェルを終了し、`infra/session.sh rdp` を起動したままにする。SSM で手元の `13389` を Windows の `3389` に転送する。コンテナ内で実行した場合は、開発環境のポート転送機能で手元の localhost にだけ `13389` を転送する。
 3. RDP クライアントで `localhost:13389` に `.\Administrator` として接続する。資格情報は保存しない。終了時はサインアウトし、転送元で Ctrl+C を押す。SG の受信ポートは開けない。
 
@@ -66,4 +85,4 @@ infra/session.sh down
 
 ## オフライン試験
 
-`infra/tests/run.sh` を実行する。ShellCheck、jq、zip、unzip、GNU の `timeout` などを使用する。AWS CLI・Terraform・sleep は一時ディレクトリの偽物に差し替える。実際の AWS 認可、Windows タスクや RDP の動作は試験対象外。
+`infra/tests/run.sh` を実行する。ShellCheck、jq、zip、unzip、GNU の `timeout` などを使用する。AWS CLI・Terraform・sleep は一時ディレクトリの偽物に差し替える。`domain.sh` は、呼び出しの順番と値の検査だけを確かめる。実際の AWS 認可、ドメインの構築、Windows タスクや RDP の動作は試験対象外。

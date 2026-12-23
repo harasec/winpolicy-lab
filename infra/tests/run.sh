@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
-shellcheck ../session.sh run.sh aws terraform
+shellcheck ../session.sh ../domain.sh run.sh aws terraform
 jq -e -f iam.jq ../iam/winpolicy-lab-policy.json >/dev/null
 jq -e '.Statement == [{Effect:"Allow",Action:"sts:AssumeRole",
   Principal:{AWS:"arn:aws:iam::${ACCOUNT_ID}:user/${OPERATOR_USER}"}}]' ../iam/winpolicy-lab-trust.json >/dev/null
@@ -10,6 +10,18 @@ jq -e '.Statement == [{Effect:"Allow",Action:"sts:AssumeRole",
 jq -e '.Statement | length == 1 and (.[0] | .Effect == "Deny" and .Resource == "*" and
   (.Action | sort) == ["ssm:GetParameter","ssm:GetParameterHistory","ssm:GetParameters","ssm:GetParametersByPath"]
   and (has("Condition") | not))' ../iam/winpolicy-lab-ec2-deny.json >/dev/null
+# The lab accepts traffic only from its own members, never from an address range.
+awk '/^resource "aws_(vpc_security_group_ingress_rule|security_group_rule)"/ {bad=1}
+     /^resource "aws_security_group"/ {group=1}
+     group && /^    (cidr_blocks|ipv6_cidr_blocks|prefix_list_ids|security_groups) / {bad=1}
+     group && /^    self +/ {self++}
+     /^}/ {group=0}
+     END {exit bad || self != 2}' ../terraform/main.tf
+grep -Eq 'vpc_security_group_ids += concat\(\[aws_security_group.lab.id\], var.domain \? \[aws_security_group.domain.id\] : \[\]\)' ../terraform/main.tf
+# Without a forwarder the controller never comes back from its first reboot.
+awk '/Install-ADDSForest @options/ {forest=1} forest && /^Set-DnsServerForwarder -IPAddress 169\.254\.169\.253/ {ok=1} END {exit !ok}' \
+    ../domain/New-LabForest.ps1
+grep -Fq "'/machineou',\$unit,'/reuse'" ../domain/New-LabMember.ps1
 grep -Eq 'instance_initiated_shutdown_behavior *= "terminate"' ../terraform/main.tf
 awk '/^try *\{/ {inside=1}
      /Register-ScheduledTask/ && inside {registered=1}
@@ -23,6 +35,7 @@ export work AWS_PROFILE=unexpected
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/repo"/{infra/terraform,src,tools,tests,policies}
+source=$(cd .. && pwd)
 cp ../session.sh "$work/repo/infra/"
 cp aws terraform "$work/bin/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$work/bin/sleep"
@@ -35,7 +48,7 @@ check() {
     local expected=$1 actual=0
     export scenario=$2
     shift 2
-    rm -f "$work"/{request,ping,first,old,reboot,active,terminated}
+    rm -f "$work"/{request,ping,first,old,reboot,active,terminated,targets}
     : > "$work/aws.log"
     : > "$work/tf.log"
     timeout 20 bash infra/session.sh "$@" > "$work/out" 2> "$work/err" || actual=$?
@@ -75,6 +88,15 @@ check 0 launch up
 grep -q '^winpolicy apply .*-var=session_active=true' "$work/tf.log"
 [[ $(grep -c describe-instance-information "$work/aws.log") == 2 ]]
 [[ $(grep -c send-command "$work/aws.log") == 2 && -f $work/active ]]
+check 0 domain up --domain
+grep -q '^winpolicy apply .*-var=session_active=true .*-var=domain=true' "$work/tf.log"
+[[ $(sort "$work/targets") == $'i-aaaaaaaa\ni-bbbbbbbb' && -f $work/active ]]
+check 1 domain_offline up --domain
+assert_cleanup
+check 1 no_output up
+assert_cleanup
+check 1 invalid up --other
+[[ ! -s $work/tf.log ]]
 MOCK_DEADLINE=$(date -u -d "@$((start + 28800))" +%FT%TZ)
 check 0 boundary up
 [[ -f $work/active ]]
@@ -121,6 +143,21 @@ check 0 forwarding rdp
 check 0 reboot reboot
 [[ $(grep -c send-command "$work/aws.log") == 3 && -e $work/old ]]
 
+check 0 domain_reboot reboot member
+[[ $(sort -u "$work/targets") == i-bbbbbbbb ]]
+check 0 domain_run run member -- 'hostname'
+[[ $(cat "$work/targets") == i-bbbbbbbb ]]
+check 0 domain_run run dc -- 'hostname'
+[[ $(cat "$work/targets") == i-aaaaaaaa ]]
+for name in '' other; do
+    # shellcheck disable=SC2086
+    check 1 domain_run run $name -- 'hostname'
+    [[ ! -s $work/aws.log ]]
+done
+check 1 single run dc -- 'hostname'
+grep -q '起動中のホスト: server' "$work/err"
+[[ ! -s $work/aws.log ]]
+
 check 1 unchanged reboot
 [[ $(grep -c reboot-instances "$work/aws.log") == 1 ]]
 [[ $(grep -c describe-instance-information "$work/aws.log") == 90 ]]
@@ -129,7 +166,7 @@ check 1 unchanged reboot
 ps='Write-Output "日本語"; $(touch sentinel); exit 17'
 check 17 failure run -- "$ps"
 [[ $(cat "$work/out") == out && $(cat "$work/err") == err && ! -e sentinel ]]
-jq -e --arg ps "$ps" '.Parameters.commands == [$ps]' "$work/request" >/dev/null
+jq -e --arg ps "$ps" '.Parameters.commands == [$ps] and .Parameters.executionTimeout == ["1200"]' "$work/request" >/dev/null
 check 1 syntax run "$ps"
 [[ ! -s $work/aws.log ]]
 check 0 retry run -- 'hostname'
@@ -137,9 +174,10 @@ check 0 retry run -- 'hostname'
 check 1 unavailable run -- 'hostname'
 grep -q AccessDenied "$work/err"
 check 1 pending run -- 'hostname'
-[[ $(grep -c get-command-invocation "$work/aws.log") == 300 ]]
+[[ $(grep -c get-command-invocation "$work/aws.log") == 660 ]]
 
-touch policies/test.json src/test.psm1 tools/example.ps1 tools/excluded.exe tests/test.ps1 Invoke-WinPolicy.ps1
+mkdir -p tests/Unit
+touch policies/test.json src/test.psm1 tools/example.ps1 tools/excluded.exe tests/test.ps1 tests/Unit/excluded.ps1 Invoke-WinPolicy.ps1
 check 0 zip push
 jq -jr '.Parameters.commands[0]' "$work/request" > "$work/remote"
 sed -n "s/^\\\$encoded = '\\(.*\\)'$/\\1/p" "$work/remote" | base64 -d > "$work/files.zip"
@@ -187,4 +225,40 @@ check 1 volume down
 grep -q vol-test "$work/err"
 check 1 nic down
 grep -q eni-test "$work/err"
+
+# Build the domain with a session script that only records its calls.
+cp -r "$source/domain.sh" "$source/domain" infra/
+cat > infra/session.sh <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s\n' "$1" "$2" >> "$work/calls"
+if [[ $1 == reboot ]]; then [[ $scenario != "reboot_$2" ]]; exit; fi
+printf '%s' "$4" > "$work/last"
+case $4 in
+    *Install-ADDSForest*) [[ $scenario != forest ]] ;;
+    *'djoin.exe @join'*)
+        [[ $4 == *"-Computer 'EC2AMAZ-TEST'" ]]
+        if [[ $scenario == address ]]; then echo '{"address":"192.0.2.1","blob":"c2VjcmV0"}'
+        elif [[ $scenario == blob ]]; then echo "{\"address\":\"10.0.0.5\",\"blob\":\"x' ; calc\"}"
+        elif [[ $scenario == noise ]]; then printf 'WARNING: x\r\n{"address":"10.0.0.5","blob":"c2VjcmV0"}\r\n'
+        elif [[ $scenario == silent ]]; then echo 'WARNING: x'
+        else echo '{"address":"10.0.0.5","blob":"c2VjcmV0"}'; fi ;;
+    *DomainRole) if [[ $scenario == again ]]; then printf '5\r\n'; else printf '2\r\n'; fi ;;
+    *'djoin.exe /requestODJ'*) [[ $scenario != join && $4 == *"-DnsServer '10.0.0.5' -Blob 'c2VjcmV0'" ]] ;;
+    '$env:COMPUTERNAME')
+        if [[ $scenario == name ]]; then echo "x'; calc"; else printf 'EC2AMAZ-TEST\r\n'; fi ;;
+    *Test-ComputerSecureChannel*) [[ $scenario != trust ]] ;;
+esac
+SH
+for case in 'ok 0 8' 'noise 0 8' 'again 0 6' 'forest 1 2' 'reboot_dc 1 3' 'name 1 4' 'address 1 5' 'blob 1 5' 'silent 1 5' \
+    'join 1 6' 'reboot_member 1 7' 'trust 1 8'; do
+    read -r scenario expected calls <<<"$case"
+    export scenario
+    : > "$work/calls"
+    actual=0
+    bash infra/domain.sh > "$work/out" 2> "$work/err" || actual=$?
+    [[ $actual == "$expected" && $(wc -l < "$work/calls") == "$calls" ]]
+    if grep -q c2VjcmV0 "$work/out" "$work/err"; then echo 'NG domain (secret printed)' >&2; exit 1; fi
+    printf 'OK domain / %s\n' "$scenario"
+done
 echo '全試験 OK'

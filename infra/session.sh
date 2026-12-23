@@ -15,6 +15,8 @@ tmp=$(mktemp -d)
 cleanup_on_exit=false
 finish() {
     local result=$?
+    # A second Ctrl+C must not stop the removal of the servers.
+    trap '' INT TERM
     if [[ $cleanup_on_exit == true ]]; then
         echo '起動を完了できなかったため、down を実行します。' >&2
         down || echo '片付けに失敗しました。残存資源を確認してください。' >&2
@@ -50,11 +52,19 @@ instances() {
     jq -ec '[.Reservations[].Instances[] | {id:.InstanceId,state:.State.Name,launch:.LaunchTime}]' <<<"$response"
 }
 
-instance_id() {
-    local id
-    id=$("${tf[@]}" output -raw instance_id) || fail 'state からインスタンス ID を取得できません。'
-    [[ $id =~ ^i-[a-f0-9]{8,17}$ ]] || fail '有効なインスタンス ID がありません。'
-    printf '%s' "$id"
+instance_ids() {
+    local ids
+    ids=$("${tf[@]}" output -json instance_ids) || fail 'state からインスタンス ID を取得できません。'
+    jq -ec 'if length > 0 and all(.[]; test("^i-[a-f0-9]{8,17}$")) then . else error("invalid") end' <<<"$ids" ||
+        fail '有効なインスタンス ID がありません。'
+}
+
+# A lone server needs no name. In a domain session, never guess which host is meant.
+host_id() {
+    local ids
+    ids=$(instance_ids) || return 1
+    jq -er --arg host "$host" 'if $host == "" and has("server") then .server else .[$host] // empty end' <<<"$ids" ||
+        fail "ホストの指定が合いません。起動中のホスト: $(jq -r 'keys | join("、")' <<<"$ids")"
 }
 
 ping_status() {
@@ -65,11 +75,11 @@ ping_status() {
 
 # The agent may not yet have received the command when first polled.
 invoke() {
-    local target=$1 script=$2 attempts=${3:-300}
+    local target=$1 script=$2 attempts=${3:-660}
     local cmd result state code i
     jq -Racs --arg target "$target" \
         '{DocumentName:"AWS-RunPowerShellScript",InstanceIds:[$target],
-          TimeoutSeconds:60,Parameters:{commands:[.],executionTimeout:["480"]}}' \
+          TimeoutSeconds:60,Parameters:{commands:[.],executionTimeout:["1200"]}}' \
         "$script" > "$tmp/request.json" || return 1
     # Leave headroom for CLI serialization within 64 KiB.
     if (( $(wc -c < "$tmp/request.json") > 60000 )); then
@@ -191,7 +201,8 @@ push_files() {
         local tools=(tools/*.ps1)
         ((${#tools[@]})) || fail 'tools/*.ps1 がありません。'
         [[ ! -L tools ]] || fail 'tools は実ディレクトリにしてください。'
-        find policies src tests "${tools[@]}" Invoke-WinPolicy.ps1 -type f -print0 > "$tmp/files"
+        # CI runs the unit tests, and with them the archive exceeds the size of one command.
+        find policies src tests "${tools[@]}" Invoke-WinPolicy.ps1 -path tests/Unit -prune -o -type f -print0 > "$tmp/files"
         xargs -0 -r zip -q -X "$tmp/lab.zip" < "$tmp/files"
     )
     digest=$(sha256sum "$tmp/lab.zip")
@@ -276,6 +287,12 @@ down() {
     fi
 }
 
+host=''
+domain=()
+case "$action ${1:-}" in
+    'up --domain') domain=(-var=domain=true); shift ;;
+    'push dc'|'push member'|'run dc'|'run member'|'reboot dc'|'reboot member'|'rdp dc'|'rdp member') host=$1; shift ;;
+esac
 [[ $action == run || $action == network || $# == 0 ]] || fail '余分な引数があります。'
 case "$action" in
     network)
@@ -287,43 +304,46 @@ case "$action" in
         # A repeat setup must never destroy a session using ops credentials.
         session_tf "$command" false -target=aws_default_security_group.locked \
             -target=aws_route_table_association.public -target=aws_vpc_security_group_egress_rule.web \
-            -target=aws_launch_template.nic
+            -target=aws_launch_template.nic -target=aws_security_group.domain
         ;;
     up)
         list=$(instances)
         [[ $list == '[]' ]] || fail "既存のインスタンスがあります。$list"
         cleanup_on_exit=true
-        session_tf apply true
-        id=$(instance_id)
-        wait_online "$id"
-        verify_deadline "$id"
+        session_tf apply true "${domain[@]}"
+        ids=$(instance_ids)
+        mapfile -t targets < <(jq -r '.[]' <<<"$ids")
+        for id in "${targets[@]}"; do
+            wait_online "$id"
+            verify_deadline "$id"
+        done
         cleanup_on_exit=false
         ;;
     status) status ;;
     push)
-        id=$(instance_id)
+        id=$(host_id)
         push_files "$id"
         ;;
     run)
-        [[ ${1:-} == -- && $# -ge 2 ]] || fail '使い方: session.sh run -- <PowerShell>'
+        [[ ${1:-} == -- && $# -ge 2 ]] || fail '使い方: session.sh run [dc|member] -- <PowerShell>'
         shift
-        id=$(instance_id)
+        id=$(host_id)
         printf '%s' "$*" > "$tmp/run.ps1"
         invoke "$id" "$tmp/run.ps1"
         ;;
     reboot)
-        id=$(instance_id)
+        id=$(host_id)
         before=$(boot_time "$id")
         [[ $before =~ ^[0-9]+$ ]] || fail 'OS の起動時刻を取得できません。'
         "${aws_cli[@]}" ec2 reboot-instances --instance-ids "$id"
         wait_online "$id" "$before"
         ;;
     rdp)
-        id=$(instance_id)
+        id=$(host_id)
         params=$(jq -nc '{portNumber:["3389"],localPortNumber:["13389"]}')
         "${aws_cli[@]}" ssm start-session --target "$id" \
             --document-name AWS-StartPortForwardingSession --parameters "$params"
         ;;
     down) down ;;
-    *) fail '使い方: session.sh {network [--apply]|up|status|push|run -- <PowerShell>|reboot|rdp|down}' ;;
+    *) fail '使い方: session.sh {network [--apply]|up [--domain]|status|push [host]|run [host] -- <PowerShell>|reboot [host]|rdp [host]|down}' ;;
 esac

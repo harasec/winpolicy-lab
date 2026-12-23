@@ -8,18 +8,24 @@ who=${who#fake-}
 printf '%s %s\n' "$who" "$*" >> "$work/tf.log"
 case $1 in
     output)
-        [[ $AWS_PROFILE == winpolicy && $* == 'output -raw instance_id' ]]
+        [[ $AWS_PROFILE == winpolicy && $* == 'output -json instance_ids' ]]
         [[ $scenario != output_failure ]] || exit 1
-        echo i-aaaaaaaa ;;
+        case $scenario in
+            domain*) echo '{"dc":"i-aaaaaaaa","member":"i-bbbbbbbb"}' ;;
+            no_output) echo '{}' ;;
+            *) echo '{"server":"i-aaaaaaaa"}' ;;
+        esac ;;
     plan|apply)
         [[ -z ${AWS_PROFILE:-} ]]
         if [[ $who == ops ]]; then
             [[ $* == *'-var=session_active=false'* && $* == *'-target=aws_launch_template.nic'* ]]
+            [[ $* == *'-target=aws_security_group.domain'* && $* != *'-var=domain'* ]]
             [[ $1 == apply || $* != *-auto-approve* ]]
         else
             [[ $who == winpolicy && $1 == apply ]]
             if [[ $* == *'-var=session_active=true'* ]]; then
                 touch "$work/active"
+                [[ $scenario == domain* || $* != *'-var=domain'* ]]
                 [[ $scenario != tf_failure ]] || exit 42
             else
                 [[ $* == *'-var=session_active=false'* ]]
