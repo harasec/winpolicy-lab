@@ -2,7 +2,7 @@ $script:guidPattern = '\{[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}'
 $script:lockoutKeys = @('LockoutBadCount','ResetLockoutCount','LockoutDuration')
 
 $script:identifier = '\A[A-Za-z0-9._-]+\z'
-$script:registryKey = '\A[a-z0-9_][a-z0-9_. ()-]*(\\[a-z0-9_][a-z0-9_. ()-]*)*\z'
+$script:infKey = '\A[a-z0-9_][a-z0-9_. ()-]*(\\[a-z0-9_][a-z0-9_. ()-]*)*\z'
 
 function Test-Integer {
     param($Value)
@@ -69,6 +69,16 @@ function Assert-Acceptance {
     if (!(Test-Acceptance $Item $Item.value)) { throw "Target does not satisfy accept for $($Item.id)" }
 }
 
+function Test-RegistryKey {
+    param($Key)
+    if ($Key -isnot [string] -or $Key -match '\A;|[\x00-\x1f]') { return $false }
+    # LGPO text treats a leading semicolon as a comment and trims whitespace.
+    foreach ($part in $Key.Split('\')) {
+        if (!$part.Length -or $part -ne $part.Trim() -or $part -in '.','..') { return $false }
+    }
+    $true
+}
+
 function Assert-PolicyItem {
     param($Item)
     $id = $Item.id
@@ -114,12 +124,12 @@ function Assert-PolicyItem {
     }
     if ($Item.type -eq 'registry' -or ($Item.type -eq 'security' -and $Item.section -eq 'Registry Values')) {
         $allowed += 'key','kind'
-        if ($Item.key -isnot [string] -or $Item.key -notmatch $script:registryKey -or $Item.key -match ' (\\|$)') {
-            throw "Invalid registry key for $id"
-        }
+        if (!(Test-RegistryKey $Item.key)) { throw "Invalid registry key for $id" }
         if ($Item.type -eq 'registry') {
             $allowed += 'absent'
             if ('absent' -in $fields -and $Item.absent -isnot [bool]) { throw "Invalid absent for $id" }
+        } elseif ($Item.key -notmatch $script:infKey) {
+            throw "Invalid INF registry key for $id"
         } elseif ('templateKind' -in $fields) {
             $allowed += 'templateKind'
             if ($Item.kind -ne 'SZ' -or $Item.templateKind -isnot [string] -or $Item.templateKind -ne 'MULTI_SZ') {
@@ -141,8 +151,8 @@ function Assert-PolicyItem {
     if ('accept' -in $fields) { Assert-Acceptance $Item }
 }
 
-function Read-Definition {
-    param([string]$Path, [string[]]$Profile)
+function Read-ProfileDefinition {
+    param([string]$Path, [string[]]$RequestedProfile)
     $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
     if ($json -notmatch '^\s*\[') { throw 'Expected a JSON array of policies.' }
     $container = ConvertFrom-Json -InputObject ('{"items":' + $json + '}') -ErrorAction Stop
@@ -161,12 +171,21 @@ function Read-Definition {
         Assert-PolicyItem $item
         foreach ($label in $item.profiles) { $profiles[$label] = $true }
     }
-    foreach ($label in $Profile) {
+    $labels = @()
+    foreach ($entry in $RequestedProfile) {
+        $label = $entry.Trim()
         if (!$profiles.ContainsKey($label)) { throw "Unknown profile: $label" }
+        $labels += $label
     }
+    foreach ($item in $items) {
+        if (!$labels.Count -or ($item.profiles | Where-Object { $_ -in $labels })) { $item }
+    }
+}
+
+function Assert-UniqueTarget {
+    param($Items, $RequestedProfile)
     $targets = @{}
     foreach ($item in $items) {
-        if ($Profile.Count -and !($item.profiles | Where-Object { $_ -in $Profile })) { continue }
         # A value name may itself contain a path separator.
         if ($item.key) {
             $scope = 'computer'
@@ -176,24 +195,16 @@ function Read-Definition {
         else { $target = "$($item.type)/$($item.name)" }
         if ($targets.ContainsKey($target)) {
             $message = "Duplicate target: $($targets[$target]) and $($item.id)."
-            if (!$Profile.Count) { $message += ' Specify -Profile to select a subset.' }
+            if (!$RequestedProfile.Count) { $message += ' Specify -Profile to select a subset.' }
             throw $message
         }
         $targets[$target] = $item.id
-        $item
     }
 }
 
-function Get-SelectedPolicy {
-    param($Path, [string[]]$Profile, [switch]$Effective)
-    $items = @(Read-Definition $Path -Profile $Profile)
-    if (!$Effective) {
-        $users = @($items | Where-Object scope -eq user)
-        if ($users.Count) {
-            Write-Warning "Skipping user policies without Test -Effective: $($users.id -join ', ')"
-            $items = @($items | Where-Object { $_.scope -ne 'user' })
-        }
-    }
-    if (!$items.Count) { throw 'No applicable policies.' }
+function Read-Definition {
+    param([string]$Path, [string[]]$Profile)
+    $items = @(Read-ProfileDefinition $Path $Profile)
+    Assert-UniqueTarget $items $Profile
     $items
 }

@@ -6,6 +6,9 @@ param(
     [string]$LgpoPath,
     [switch]$Force,
     [string[]]$Profile,
+    [object[]]$Include,
+    [object[]]$Exclude,
+    [string]$ExceptionPath,
     [switch]$Effective
 )
 $ErrorActionPreference = 'Stop'
@@ -20,15 +23,26 @@ try {
         throw '-Effective is only valid for Test.'
     }
     $selection = @{}
-    if ($PSBoundParameters.ContainsKey('Profile')) {
-        if ($Action -eq 'Restore') { throw '-Profile is not valid for Restore.' }
-        $selection.Profile = @($Profile -split ',')
+    foreach ($name in 'Profile','Include','Exclude','ExceptionPath') {
+        if (!$PSBoundParameters.ContainsKey($name)) { continue }
+        if ($Action -eq 'Restore') { throw "-$name is not valid for Restore." }
+        $values = $PSBoundParameters[$name]
+        if ($name -eq 'ExceptionPath') { $selection[$name] = $values; continue }
+        if (!$values.Count) { throw "Empty -$name." }
+        # Splitting first would silently turn a decimal selector into a different string.
+        $selection[$name] = @(foreach ($value in $values) {
+            if ($value -isnot [string]) { throw "Use strings for -$name. Quote numeric identifiers." }
+            foreach ($part in $value.Split(',')) {
+                if (!$part.Trim()) { throw "Empty -$name element." }
+                $part.Trim()
+            }
+        })
     }
     Import-Module "$PSScriptRoot/src/WinPolicy/WinPolicy.psd1" -Force
     if ($Action -eq 'Test') {
         $rows = @(Test-LocalPolicy -DefinitionPath $DefinitionPath @selection -Effective:$Effective)
         $rows
-        if ($rows | Where-Object { !$_.InDesiredState }) { exit 2 }
+        if ($rows | Where-Object { $_.Status -in 'NonCompliant','NotEvaluated' }) { exit 2 }
     } else {
         if ([string]::IsNullOrWhiteSpace($BackupPath)) { throw 'Specify -BackupPath.' }
         $options = @{BackupPath=$BackupPath; LgpoPath=$LgpoPath; WhatIf=$WhatIfPreference}

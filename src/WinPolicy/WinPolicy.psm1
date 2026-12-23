@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Compare.ps1"
 . "$PSScriptRoot/Rights.ps1"
 . "$PSScriptRoot/Definition.ps1"
+. "$PSScriptRoot/Selection.ps1"
 . "$PSScriptRoot/RegistryPol.ps1"
 . "$PSScriptRoot/Formats.ps1"
 . "$PSScriptRoot/Snapshot.ps1"
@@ -13,11 +14,23 @@ function Test-LocalPolicy {
     param(
         [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
         [ValidateNotNullOrEmpty()][string[]]$Profile,
+        [object[]]$Include,
+        [object[]]$Exclude,
+        [ValidateNotNullOrEmpty()][string]$ExceptionPath,
         [switch]$Effective
     )
     Confirm-Environment
-    $items = @(Get-SelectedPolicy $DefinitionPath $Profile -Effective:$Effective)
-    Get-PolicyResult $items -Effective:$Effective
+    $selection = Get-SelectedPolicy $DefinitionPath $PSBoundParameters -ReportExceptions
+    if (!$selection.Reasons.Count) { return Get-PolicyResult $selection.Items -Effective:$Effective }
+    $results = @{}
+    if ($selection.Items.Count) {
+        foreach ($row in Get-PolicyResult $selection.Items -Effective:$Effective) { $results[$row.Id] = $row }
+    }
+    foreach ($item in $selection.Visible) {
+        if ($selection.Reasons.ContainsKey($item.id)) {
+            Format-PolicyResult -Item $item -Reason $selection.Reasons[$item.id]
+        } else { $results[$item.id] }
+    }
 }
 
 function Backup-LocalPolicy {
@@ -25,9 +38,12 @@ function Backup-LocalPolicy {
     param(
         [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
         [Parameter(Mandatory,Position=1)][string]$Path,
-        [ValidateNotNullOrEmpty()][string[]]$Profile
+        [ValidateNotNullOrEmpty()][string[]]$Profile,
+        [object[]]$Include,
+        [object[]]$Exclude,
+        [ValidateNotNullOrEmpty()][string]$ExceptionPath
     )
-    $items = @(Get-SelectedPolicy $DefinitionPath $Profile)
+    $items = (Get-SelectedPolicy $DefinitionPath $PSBoundParameters).Items
     Confirm-Environment
     $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     Save-Snapshot $items $destination $items.id
@@ -66,9 +82,12 @@ function Set-LocalPolicy {
         [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
         [Parameter(Mandatory,Position=1)][string]$BackupPath,
         [Parameter(Mandatory,Position=2)][string]$LgpoPath,
-        [ValidateNotNullOrEmpty()][string[]]$Profile
+        [ValidateNotNullOrEmpty()][string[]]$Profile,
+        [object[]]$Include,
+        [object[]]$Exclude,
+        [ValidateNotNullOrEmpty()][string]$ExceptionPath
     )
-    $items = @(Get-SelectedPolicy $DefinitionPath $Profile)
+    $items = (Get-SelectedPolicy $DefinitionPath $PSBoundParameters).Items
     Confirm-Environment
     $before = @(Get-PolicyResult $items)
     $ids = @($before | Where-Object { !$_.InDesiredState } | ForEach-Object { $_.Id })

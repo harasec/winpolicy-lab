@@ -27,7 +27,8 @@
   {
     "id": "message", "description": "Sample message", "type": "security", "section": "Registry Values",
     "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
-    "name": "LegalNoticeText", "kind": "SZ", "templateKind": "MULTI_SZ", "value": "Sample lab message"
+    "name": "LegalNoticeText", "kind": "SZ", "templateKind": "MULTI_SZ", "value": "Sample lab message",
+    "accept": {"not": [""]}
   },
   {
     "id": "guest", "description": "Guest alias", "type": "security", "section": "System Access",
@@ -48,5 +49,17 @@
     "id": "limit", "description": "Sample interval", "type": "registry",
     "key": "Software\\Policies\\WinPolicyLab", "name": "Limit", "kind": "DWORD",
     "value": 3, "accept": {"min": 2, "max": 4}
+  },
+  {
+    "id": "no-list", "description": "Empty list", "type": "registry",
+    "key": "Software\\Policies\\WinPolicyLab", "name": "EmptyList", "kind": "MULTI_SZ", "value": []
+  },
+  {
+    "id": "no-labels", "description": "Empty template list", "type": "security", "section": "Registry Values",
+    "key": "Software\\WinPolicyLab", "name": "EmptyLabels", "kind": "MULTI_SZ", "value": []
+  },
+  {
+    "id": "guid-key", "description": "GUID in a key", "type": "registry",
+    "key": "Software\\Policies\\WinPolicyLab\\{6d1f0c52-3f0e-4c1b-9a53-2f5f4f1c7a10}", "name": "Flag", "kind": "DWORD", "value": 1
   }
 ]

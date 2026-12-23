@@ -38,6 +38,28 @@ function Test-Acceptance {
     ($null -eq $rule.min -or $Actual -ge $rule.min) -and ($null -eq $rule.max -or $Actual -le $rule.max)
 }
 
+function Test-EmptyMultiString {
+    param($Raw)
+    $Raw.Kind -eq 'MultiString' -and ($Raw.Value.Count -eq 0 -or
+        ($Raw.Value.Count -eq 1 -and $Raw.Value[0] -ceq ''))
+}
+
+function ConvertTo-RegistryObservation {
+    param($Raw)
+    # Preserve the original signed Int32 and list representation for backup and repair.
+    if ($Raw.Kind -eq 'DWord' -and $Raw.Value -lt 0) {
+        return @{Exists=$Raw.Exists; Kind=$Raw.Kind; Value=([long]$Raw.Value + 4294967296L)}
+    }
+    if (Test-EmptyMultiString $Raw) {
+        return @{Exists=$Raw.Exists; Kind=$Raw.Kind; Value=@()}
+    }
+    # Security templates store LegalNoticeText with an extra terminator, even when it is blank.
+    if ($Raw.Kind -in 'String','ExpandString' -and $Raw.Value -is [string]) {
+        return @{Exists=$Raw.Exists; Kind=$Raw.Kind; Value=$Raw.Value.TrimEnd([char]0)}
+    }
+    $Raw
+}
+
 function Test-RegistryState {
     param($Item, $Raw)
     if ($Item.absent) { return !$Raw.Exists }
@@ -50,7 +72,7 @@ function Get-UserRegistryResult {
     if (!$valid) { Write-Warning "Cannot evaluate $($Item.id): no loaded user hives." }
     $distinct = [Collections.Generic.List[object]]::new()
     foreach ($sid in $Hives) {
-        $raw = Read-RawValue $Item -UserSid $sid
+        $raw = ConvertTo-RegistryObservation (Read-RawValue $Item -UserSid $sid)
         if (!(Test-RegistryState $Item $raw)) { $valid = $false }
         # Keep array-valued registry entries intact, including empty lists.
         $duplicate = $false

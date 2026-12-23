@@ -137,6 +137,8 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             if ($row.Id -eq 'empty') { $row.Actual | Should -BeNullOrEmpty }
             foreach ($sid in $row.Actual) { $sid | Should -Be 'S-1-5-32-546' }
         }
+        # Windows stores a blank message as a lone terminator, which must not count as set.
+        ($initial | Where-Object Id -eq message).Status | Should -Be 'NonCompliant'
         $obsolete = & $module { param($Path) Read-Definition $Path | Where-Object id -eq obsolete } $fixture
         $original = & $module { param($Item) Read-RawValue $Item } $obsolete
         # Seed a live value so DELETE must run even on a clean machine.
@@ -147,11 +149,13 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             } $obsolete
             $before = @(Get-Observation 'before' $fixture)
             Assert-RoundTrip $before $fixture {
-                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 12
-                Assert-Applied @(Test-LocalPolicy $fixture) 12
-                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 12
+                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 15
+                Assert-Applied @(Test-LocalPolicy $fixture) 15
+                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 15
                 & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
-                Assert-Applied @(Test-LocalPolicy $fixture) 12
+                Assert-Applied @(Test-LocalPolicy $fixture) 15
+                $row = Test-LocalPolicy $fixture -Include 'message'
+                $row.Actual | Should -BeExactly 'Sample lab message'
                 $updated = @(Get-Observation 'updated' $fixture)
                 ($updated -match ' \*\*DEL\.OBSOLETE delete$') | Should -Not -BeNullOrEmpty
             }

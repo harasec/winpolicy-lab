@@ -20,7 +20,12 @@ InModuleScope WinPolicy {
         }
         It 'saves and restores an indefinite lockout duration omitted from the export' {
             Write-FixtureDefinition @($script:items[5])
-            Mock Get-FixtureInf { '[System Access]'; "LockoutBadCount = $($script:sim.lockout)" }
+            Mock Get-FixtureInf {
+                '[System Access]'
+                "LockoutBadCount = $($script:sim.lockout)"
+                '[Privilege Rights]'
+                'SeChangeNotifyPrivilege = *S-1-1-0'
+            }
             Mock Read-LockoutInterval { ConvertFrom-LockoutInterval -1 1800 }
             Set-LocalPolicy $script:def @options
             (Import-Clixml "$script:backup/state.xml").Intervals.LockoutDuration | Should -BeExactly '-1'
@@ -239,7 +244,8 @@ InModuleScope WinPolicy {
         It 'stops before applying if the system access backup is incomplete' {
             Write-FixtureDefinition @($script:items[4])
             Mock Invoke-Native {
-                [IO.File]::WriteAllText($Arguments[2],'[System Access]',[Text.Encoding]::Unicode)
+                $lines=@('[System Access]','[Privilege Rights]','SeChangeNotifyPrivilege = *S-1-1-0')
+                [IO.File]::WriteAllLines($Arguments[2],[string[]]$lines,[Text.Encoding]::Unicode)
             } -ParameterFilter { $Arguments[0] -eq '/export' }
             { Set-LocalPolicy -DefinitionPath $script:def @options } | Should -Throw '*backup*'
             $script:sim.calls.Count | Should -Be 0

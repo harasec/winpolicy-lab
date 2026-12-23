@@ -25,6 +25,18 @@ function Export-EffectivePolicy {
     [pscustomobject]@{Security=(Read-Security $security); Audit=(Read-AuditMap $audit)}
 }
 
+function Format-PolicyResult {
+    param($Item, $Actual, $PolicyValue, $Valid, $Reason, [switch]$NotEvaluated)
+    $status = if ($null -ne $Reason) { 'Exception' }
+    elseif ($NotEvaluated) { 'NotEvaluated' }
+    elseif ($Valid) { 'Compliant' }
+    else { 'NonCompliant' }
+    [pscustomobject]@{
+        Id=$Item.id; Ref=$Item.ref; Type=$Item.type; Desired=$Item.value; Actual=$Actual
+        PolicyValue=$PolicyValue; InDesiredState=$Valid; Status=$status; Reason=$Reason
+    }
+}
+
 function Get-PolicyResult {
     param($Items, [switch]$Effective)
     $temp = New-WorkDirectory
@@ -39,18 +51,20 @@ function Get-PolicyResult {
             $hives = @(Get-UserHiveName | Where-Object { $_ -match '\AS-1-(5-21|12-1)(-[0-9]+)+\z' })
         }
         foreach ($item in $Items) {
+            $notEvaluated = $false
             $policyValue = $null
             $actual = $null
             if ($item.scope -eq 'user') {
+                $notEvaluated = !$hives.Count
                 $result = Get-UserRegistryResult $item $hives
                 $actual = $result.Actual
                 $valid = $result.Valid
             } elseif ($item.key) {
-                $raw = Read-RawValue $item
+                $raw = ConvertTo-RegistryObservation (Read-RawValue $item)
                 $actual = $raw.Value
                 $valid = Test-RegistryState $item $raw
                 if ($item.type -eq 'registry' -and !$Effective) {
-                    $policy = Get-PolicyState $records $item
+                    $policy = ConvertTo-RegistryObservation (Get-PolicyState $records $item)
                     $policyValue = $policy.Value
                     $valid = $valid -and (Test-RegistryState $item $policy)
                 }
@@ -64,10 +78,7 @@ function Get-PolicyResult {
                 }
                 $valid = Test-Acceptance $item $actual
             }
-            [pscustomobject]@{
-                Id=$item.id; Ref=$item.ref; Type=$item.type; Desired=$item.value; Actual=$actual
-                PolicyValue=$policyValue; InDesiredState=$valid
-            }
+            Format-PolicyResult $item $actual $policyValue $valid -NotEvaluated:$notEvaluated
         }
     } finally { Remove-WorkDirectory $temp }
 }
@@ -119,6 +130,7 @@ function Save-Snapshot {
 function Test-RawEquality {
     param($Left, $Right)
     if (!$Left.Exists -or !$Right.Exists) { return $Left.Exists -eq $Right.Exists }
+    if ((Test-EmptyMultiString $Left) -and (Test-EmptyMultiString $Right)) { return $true }
     $Left.Kind -eq $Right.Kind -and
         (ConvertTo-Json -InputObject $Left.Value -Compress) -ceq (ConvertTo-Json -InputObject $Right.Value -Compress)
 }

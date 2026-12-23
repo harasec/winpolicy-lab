@@ -259,6 +259,8 @@ InModuleScope WinPolicy {
             $script:sim.registry.Labels=@{Exists=$true;Kind='MultiString';Value=@('old')}
             $script:sim.message='Saved'
             Mock Get-FixtureInf {
+                '[Privilege Rights]'
+                'SeChangeNotifyPrivilege = *S-1-1-0'
                 '[Registry Values]'
                 "MACHINE\K\Message=7,$($script:sim.message)"
             }
@@ -292,10 +294,98 @@ InModuleScope WinPolicy {
             Should -Invoke Write-RawValue -Times 0
             $script:sim.calls.Count | Should -Be 0
         }
+        It 'interprets live and policy DWORDs as unsigned while retaining signed backups' {
+            $item=@{id='v';type='registry';description='v';key='K';name='V';kind='DWORD';value=1;accept=@{max=5}}
+            Write-FixtureDefinition $item
+            $raw=@{Exists=$true;Kind='DWord';Value=-1}
+            $script:sim.registry.V=$raw
+            $row=Test-LocalPolicy $script:def -Effective
+            $row.Actual | Should -Be 4294967295
+            $row.InDesiredState | Should -BeFalse
+            $raw.Value=1
+            $pol="$script:dir/Machine/registry.pol"
+            Write-FixturePol $pol @('Computer','K','V','DWORD:4294967295')
+            $row=Test-LocalPolicy $script:def
+            $row.PolicyValue | Should -Be 4294967295
+            $row.InDesiredState | Should -BeFalse
+            Remove-Item -LiteralPath $pol
+            $raw.Value=-1
+            Set-LocalPolicy $script:def @options
+            (Import-Clixml "$script:backup/state.xml").Raw.v.Value | Should -Be -1
+            Restore-LocalPolicy @options
+            $script:sim.registry.V.Value | Should -Be -1
+        }
+        It 'uses unsigned values for security and loaded users too' {
+            $base=@{description='value';key='K';name='V';kind='DWORD';value=1;accept=@{max=5}}
+            Write-FixtureDefinition @(
+                ($base+@{type='registry';scope='user';id='u'})
+                ($base+@{type='security';section='Registry Values';id='m'})
+            )
+            Mock Get-UserHiveName { 'S-1-5-21-1-2-3-4' }
+            $raw=@{Exists=$true;Kind='DWord';Value=[int]::MinValue}
+            $script:sim.hives=@{'S-1-5-21-1-2-3-4'=$raw}
+            $script:sim.registry.V=$raw
+            $rows=@(Test-LocalPolicy $script:def -Effective)
+            $rows[0].Actual[0] | Should -Be 2147483648
+            $rows[1].Actual | Should -Be 2147483648
+            $rows.Status -join ',' | Should -Be 'NonCompliant,NonCompliant'
+        }
+        It 'treats either representation of an empty MultiString as empty even on restore' {
+            Write-FixtureDefinition @{id='v';description='v';type='registry';key='K';name='V';kind='MULTI_SZ';value=@()}
+            $raw=@{Exists=$true;Kind='MultiString';Value=@('')}
+            $script:sim.registry.V=$raw
+            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer','K','V','MULTISZ:')
+            $row=Test-LocalPolicy $script:def
+            $row.InDesiredState | Should -BeTrue
+            $row.Actual.Count | Should -Be 0
+            $empty=@{Exists=$true;Kind='MultiString';Value=@()}
+            Test-RawEquality $empty $raw | Should -BeTrue
+            Test-RawEquality $raw $empty | Should -BeTrue
+            $raw.Value=@('','x')
+            Test-RawEquality $raw $empty | Should -BeFalse
+            (Test-LocalPolicy $script:def).InDesiredState | Should -BeFalse
+        }
+        It 'ignores trailing terminators in strings without treating a blank message as set' {
+            $item=@{
+                id='m'; description='m'; type='security'; section='Registry Values'; key='K'; name='Message'
+                kind='SZ'; templateKind='MULTI_SZ'; value='Notice'; accept=@{not=@('')}
+            }
+            Write-FixtureDefinition $item
+            foreach ($blank in '',"`0","`0`0") {
+                $script:sim.registry.Message=@{Exists=$true;Kind='String';Value=$blank}
+                $row=Test-LocalPolicy $script:def
+                $row.Status | Should -Be 'NonCompliant'
+                $row.Actual.Length | Should -Be 0
+            }
+            $item.Remove('accept')
+            Write-FixtureDefinition $item
+            $raw=@{Exists=$true;Kind='String';Value="Notice`0"}
+            $script:sim.registry.Message=$raw
+            $row=Test-LocalPolicy $script:def
+            $row.Status | Should -Be 'Compliant'
+            $row.Actual.Length | Should -Be 6
+            $raw.Value.Length | Should -Be 7
+            $raw.Value="Not`0ice"
+            (Test-LocalPolicy $script:def).Status | Should -Be 'NonCompliant'
+        }
+        It 'fails closed on missing or empty rights and rejects damaged rights backups' {
+            Write-FixtureDefinition @{id='r';description='r';type='right';name='SeTcbPrivilege';value=@()}
+            Backup-LocalPolicy $script:def $script:backup
+            Mock Get-FixtureInf { $script:sim.badExport }
+            foreach ($inf in '[System Access]',"[Privilege Rights]`r`n; no rows",
+                "[Privilege Rights]`r`nSeTcbPrivilege =", "[Privilege Rights]`r`nBogus = x") {
+                $script:sim.badExport=$inf
+                { Test-LocalPolicy $script:def } | Should -Throw '*Privilege Rights*'
+                { Set-LocalPolicy $script:def @options } | Should -Throw '*Privilege Rights*'
+                Set-Content "$script:backup/security.inf" $inf -Encoding Unicode
+                { Restore-LocalPolicy @options } | Should -Throw '*Privilege Rights*'
+                $script:sim.calls.Count | Should -Be 0
+            }
+        }
         It 'restores a baseline snapshot without a rights section' {
             Set-LocalPolicy $script:def @options
             $path="$script:backup/security.inf"
-            $old=(Get-Content $path -Encoding Unicode) -notmatch 'Privilege Rights|NewGuestName'
+            $old=(Get-Content $path -Encoding Unicode) -notmatch 'Privilege Rights|NewGuestName|SeChangeNotifyPrivilege'
             Set-Content $path $old -Encoding Unicode
             Restore-LocalPolicy @options
             $script:sim.minimum | Should -Be 8

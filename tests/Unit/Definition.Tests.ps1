@@ -48,12 +48,33 @@ InModuleScope WinPolicy {
             Write-FixtureDefinition $other
             { Read-Definition $script:def } | Should -Throw
         }
+        It 'accepts GUIDs, localized and punctuation-rich registry keys but keeps INF keys restricted' {
+            foreach ($key in @(
+                'Software\Policies\Microsoft\Windows\Group Policy\{35378EAC-683F-11D2-A89A-00C04FBBCFA2}'
+                'Software\Classes\.ext\Name+1@host#2!&$%[3],x=y'
+                ('Software\' + [char]0x65e5)
+            )) {
+                $reg.key=$key
+                Write-FixtureDefinition $reg
+                (Read-Definition $script:def).key | Should -BeExactly $key
+                $inf=$reg.Clone()
+                $inf.type='security'
+                $inf.section='Registry Values'
+                Write-FixtureDefinition $inf
+                { Read-Definition $script:def } | Should -Throw
+            }
+            foreach ($key in '',"K`r","K`nA","K`0X",'K\ child','K \child','K\..',';comment') {
+                $reg.key=$key
+                Write-FixtureDefinition $reg
+                { Read-Definition $script:def } | Should -Throw
+            }
+        }
         It 'rejects malformed metadata, types, names and section-specific fields' {
             foreach ($patch in @(
                 @{ref=''},@{ref=' bad'},@{ref="a`n"},@{ref=1},@{scope='other'},@{scope=$null},
                 @{profiles='A'},@{profiles=@()},@{profiles=@('A','a')},@{profiles=@('a b')},@{profiles=@(1)},
                 @{templateKind='MULTI_SZ'},@{absent=$true},@{absent=1},@{name=''},@{name='**del.a'},
-                @{name="x`0"},@{name="x`r"},@{key='Bad,Key'},@{key='Bad=Key'},@{section='System Access'},
+                @{name="x`0"},@{name="x`r"},@{key='K\\V'},@{key='K\'},@{key='\V'},@{section='System Access'},
                 @{kind='binary'},@{value=-1},@{value=2147483648},@{value=1.5},@{value=$true},@{value=$null},
                 @{kind='SZ'},@{kind='SZ';value="a`n"},@{kind='EXPAND_SZ';value="`0"},
                 @{kind='MULTI_SZ';value='a'},@{kind='MULTI_SZ';value=@('')},@{kind='MULTI_SZ';value=@(1)},

@@ -49,6 +49,7 @@ function Get-FixtureInf {
         'LockoutDuration = 30'
         'NewGuestName = "{0}"' -f $script:sim.guest
         '[Privilege Rights]'
+        'SeChangeNotifyPrivilege = *S-1-1-0'
         foreach ($name in $script:sim.rights.Keys) {
             if ($script:sim.rights[$name]) { "$name = $($script:sim.rights[$name])" }
         }

@@ -55,7 +55,7 @@ function Write-AuditOverlay {
 }
 
 function Read-Security {
-    param($Path)
+    param($Path, [switch]$AllowMissingRights)
     $section = ''
     $values = @{Rights=@{}}
     foreach ($line in [IO.File]::ReadAllLines($Path, [Text.Encoding]::Default)) {
@@ -65,6 +65,12 @@ function Read-Security {
                 $values.Rights[$Matches[1]] = @(ConvertFrom-RightAssignment $Matches[2])
             } else { $values[$Matches[1]] = $Matches[2] }
         }
+    }
+    # secedit omits unassigned rights, so a usable export has at least one assignment.
+    if (!$AllowMissingRights -and !($values.Rights.Keys | Where-Object {
+        $_ -in $script:knownRights -and $values.Rights[$_].Count
+    })) {
+        throw "Missing or empty [Privilege Rights] in $Path."
     }
     $values
 }

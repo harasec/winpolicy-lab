@@ -97,7 +97,9 @@ function Get-RestorePlan {
     }
     foreach ($name in $skipped) { Write-Warning "Skipping $name because it changed after Apply." }
     $files = @($names | Where-Object { $_ -notin $skipped })
-    $original = Get-CompleteSecurity (Read-Security "$Backup/security.inf") $security $state.Intervals
+    # Older backups predate USER_RIGHTS and cannot contain right items.
+    $savedSecurity = Read-Security "$Backup/security.inf" -AllowMissingRights:($items.type -notcontains 'right')
+    $original = Get-CompleteSecurity $savedSecurity $security $state.Intervals
     $policy = @{Entries=@(); Records=@()}
     if ($keys.Count) { $policy = Read-PolicyBackup $Backup $keys $Exe $Temp }
     $inf = @()
