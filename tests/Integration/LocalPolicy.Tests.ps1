@@ -6,6 +6,18 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         $definition = "$root/policies/baseline.json"
         $exe = "$root/tools/bin/LGPO.exe"
 
+        function Invoke-WithCleanup($Body,$Cleanup) {
+            $failure = $null
+            try { & $Body }
+            catch { $failure = $_ }
+            finally {
+                try { & $Cleanup } catch {
+                    if ($failure) { throw "$failure`nCleanup failed: $_" }
+                    throw
+                }
+            }
+            if ($failure) { throw $failure }
+        }
         function Assert-Lines([string[]]$Expected, [string[]]$Actual) {
             $diff = @(Compare-Object (@('start') + $Expected) (@('start') + $Actual) -CaseSensitive)
             if ($diff.Count) {
@@ -19,7 +31,7 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             @($Rows).Count | Should -Be $Count
         }
         function Get-Observation($Label,$DefinitionPath) {
-            $path = Join-Path $TestDrive $Label
+            $path = Join-Path $run $Label
             Backup-LocalPolicy $DefinitionPath $path
             & $module {
                 param($Path)
@@ -28,9 +40,20 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                 $audit = Read-AuditMap "$Path/effective.csv"
                 $security = Read-Security "$Path/security.inf"
                 $keys = @($items | Where-Object type -eq registry | ForEach-Object { $_.key })
-                foreach ($row in Read-RegistryPol "$Path/registry.pol" $keys) {
-                    $data = [BitConverter]::ToString($row.Data)
-                    "pol $($row.Key.ToUpperInvariant()) $($row.Name.ToUpperInvariant()) $($row.Type) $($row.Size) $data"
+                $records = @(Read-RegistryPol "$Path/registry.pol" $keys)
+                $positions = @{}
+                foreach ($row in $records) {
+                    if ($row.Name.StartsWith('**')) { $positions[$row.Key] = 0 }
+                }
+                foreach ($row in $records) {
+                    $key = $row.Key.ToUpperInvariant()
+                    if ($positions.ContainsKey($key)) {
+                        $positions[$key]++
+                        $key += " #$($positions[$key])"
+                    }
+                    $data = if ($row.Name -match '^\*\*(del\..+|delvals\.)$') { 'delete' }
+                    else { "$($row.Type) $($row.Size) $([BitConverter]::ToString($row.Data))" }
+                    "pol $key $($row.Name.ToUpperInvariant()) $data"
                 }
                 foreach ($item in $items) {
                     if ($item.type -eq 'audit') { continue }
@@ -62,40 +85,51 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             # An empty registry.pol can remain. Compare its records, not its file hash.
             Assert-Lines ($Before -notmatch '^file registry\.pol ') ($after -notmatch '^file registry\.pol ')
         }
+        function Assert-RoundTrip($Before,$DefinitionPath,$Apply) {
+            Invoke-WithCleanup $Apply {
+                if (Test-Path -LiteralPath "$save/state.xml") { Restore-LocalPolicy $save $exe }
+            }
+            Assert-Restored $Before 'after' $DefinitionPath
+            & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
+            Assert-Restored $Before 'refreshed' $DefinitionPath
+            Restore-LocalPolicy $save $exe
+            Assert-Restored $Before 'twice' $DefinitionPath
+        }
+    }
+
+    BeforeEach {
+        $run = Join-Path $root ("out/integration-" + [guid]::NewGuid().ToString('N'))
+        $save = Join-Path $run 'apply'
+        Write-Verbose "Integration backup: $save" -Verbose
     }
 
     It 'applies, survives refresh, preserves unrelated audit and restores twice' {
-        $save = Join-Path $TestDrive 'apply'
         $params = @{DefinitionPath=$definition; BackupPath=$save; LgpoPath=$exe}
         $before = @(Get-Observation 'before' $definition)
         ($before -match '^other ') | Should -Not -BeNullOrEmpty
         $initial = @(Test-LocalPolicy $definition)
         $initial.Count | Should -Be 10
         @($initial | Where-Object { !$_.InDesiredState }).Count | Should -BeGreaterThan 0
-        try {
+        Assert-RoundTrip $before $definition {
             Set-LocalPolicy @params -WhatIf
             Test-Path $save | Should -BeFalse
             Assert-Lines $before @(Get-Observation 'preview' $definition)
             Assert-Applied @(Set-LocalPolicy @params) 10
             Assert-Applied @(Test-LocalPolicy $definition) 10
-            $again = Join-Path $TestDrive 'again'
+            $again = Join-Path $run 'again'
             Assert-Applied @(Set-LocalPolicy $definition $again $exe) 10
             Test-Path $again | Should -BeFalse
             & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
             Assert-Applied @(Test-LocalPolicy $definition) 10
             $updated = @(Get-Observation 'updated' $definition)
             Assert-Lines ($before -match '^other ') ($updated -match '^other ')
-        } finally {
-            if (Test-Path "$save/state.xml") { Restore-LocalPolicy $save $exe }
         }
-        Assert-Restored $before 'after' $definition
-        Restore-LocalPolicy $save $exe
+        Remove-Item -LiteralPath $run -Recurse -Force
     }
 
     It 'restores existing typed records and deletion directives under a changed key' {
         $key = 'Software\Policies\WinPolicyTest\' + [guid]::NewGuid().ToString('N')
         $fixture = Join-Path $TestDrive 'seed.json'
-        $save = Join-Path $TestDrive 'seed-save'
         $item = @{id='seed'; description='fixture'; type='registry'; key=$key; name='Target'; kind='DWORD'; value=1}
         ConvertTo-Json -InputObject @($item) | Set-Content $fixture -Encoding UTF8
         $jp = [string][char]0x65e5 + [char]0x672c + [char]0x8a9e
@@ -107,12 +141,14 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             "Computer`r`n$key`r`nBytes`r`nBINARY:00,0A,5D,FF"
             "Computer`r`n$key`r`n(Default)`r`nSZ:base"
             "Computer`r`n$key\Unused`r`n*`r`nDELETEALLVALUES"
+            "Computer`r`n$key\Unused`r`nFirst`r`nDWORD:1"
+            "Computer`r`n$key\Unused`r`nSecond`r`nDWORD:2"
             "Computer`r`n$key\Child`r`nList`r`nMULTISZ:one\0two"
             "Computer`r`n$key\Child`r`nLarge`r`nQWORD:0x100000001"
             "Computer`r`n$key\Child`r`nSmall`r`nDWORD:42"
             "Computer`r`n$key\Child`r`nOld`r`nDELETE"
         )
-        try {
+        Invoke-WithCleanup {
             Invoke-SeedText ($blocks -join "`r`n`r`n")
             $before = @(Get-Observation 'seed-before' $fixture)
             $records = @($before -match '^pol ')
@@ -121,22 +157,19 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                 !($records -match ' PATH 1 14 43-00-3A-00-5C-00-6E-00-65-00-77-00-00-00$') -or
                 !($records -match ' EXPANDED 2 ') -or !($records -match ' BYTES 3 4 00-0A-5D-FF$') -or
                 !($records -match '  1 10 62-00-61-00-73-00-65-00-00-00$') -or
-                !($records -match ' \*\*DELVALS\. ') -or
+                !($records -match ' #1 \*\*DELVALS\. ') -or
+                !($records -match ' #2 FIRST ') -or !($records -match ' #3 SECOND ') -or
                 !($records -match ' LIST 7 ') -or !($records -match ' LARGE 11 ') -or
                 !($records -match ' SMALL 4 ') -or !($records -match ' TARGET 4 4 02-00-00-00$')) {
                 throw "Unexpected seed records:`n$($records -join "`n")"
             }
-            $applied = @(Set-LocalPolicy $fixture $save $exe)
-            try {
-                Assert-Applied $applied 1
+            Assert-RoundTrip $before $fixture {
+                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 1
                 Test-Path "$save/state.xml" | Should -BeTrue
-            } finally {
-                Restore-LocalPolicy $save $exe
             }
-            Assert-Restored $before 'seed-after' $fixture
-            Restore-LocalPolicy $save $exe
-        } finally {
+        } {
             Invoke-SeedText "Computer`r`n$key`r`n*`r`nCLEAR"
         }
+        Remove-Item -LiteralPath $run -Recurse -Force
     }
 }

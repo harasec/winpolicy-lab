@@ -3,10 +3,14 @@ param(
     [Parameter(Mandatory)][ValidateSet('Test','Apply','Restore')][string]$Action,
     [string]$DefinitionPath = "$PSScriptRoot/policies/baseline.json",
     [string]$BackupPath,
-    [string]$LgpoPath = "$PSScriptRoot/tools/bin/LGPO.exe"
+    [string]$LgpoPath = "$PSScriptRoot/tools/bin/LGPO.exe",
+    [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
 try {
+    if ($PSBoundParameters.ContainsKey('Force') -and $Action -ne 'Restore') {
+        throw '-Force is only valid for Restore.'
+    }
     Import-Module "$PSScriptRoot/src/WinPolicy/WinPolicy.psd1" -Force
     if ($Action -eq 'Test') {
         $rows = @(Test-LocalPolicy -DefinitionPath $DefinitionPath)
@@ -19,7 +23,7 @@ try {
         if ($Action -eq 'Apply') {
             Set-LocalPolicy -DefinitionPath $DefinitionPath @options
         } else {
-            Restore-LocalPolicy @options
+            Restore-LocalPolicy @options -Force:$Force
         }
     }
     exit 0

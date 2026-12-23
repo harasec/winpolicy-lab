@@ -17,7 +17,7 @@ function Set-LocalPolicy {
 }
 function Restore-LocalPolicy {
     [CmdletBinding(SupportsShouldProcess)]
-    param($BackupPath,$LgpoPath)
+    param($BackupPath,$LgpoPath,[switch]$Force)
     $PSBoundParameters
 }
 '@
@@ -35,6 +35,15 @@ function Restore-LocalPolicy {
         $LASTEXITCODE | Should -Be 1
         & $entry -Action Apply 2>$null
         $LASTEXITCODE | Should -Be 1
+    }
+    It 'accepts Force only for Restore' {
+        $options = & $entry -Action Restore -BackupPath save -Force
+        $LASTEXITCODE | Should -Be 0
+        $options.Force | Should -BeTrue
+        foreach ($action in 'Apply','Test') {
+            & $entry -Action $action -BackupPath save -DefinitionPath match -Force 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
     }
     It 'passes WhatIf and explicit Confirm switches for <Action>' -ForEach @(
         @{Action='Apply'}, @{Action='Restore'}

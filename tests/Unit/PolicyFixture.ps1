@@ -13,6 +13,7 @@ function Write-FixturePol($Path, $Lines) {
                 '^SZ:(.*)$' { $kind=1; $bytes=$utf.GetBytes($Matches[1] + "`0") }
                 '^MULTISZ:(.*)$' { $kind=7; $bytes=$utf.GetBytes($Matches[1] + "`0`0") }
                 '^DELETE$' { $name="**del.$name"; $kind=1; $bytes=[byte[]](0,0) }
+                '^DELETEALLVALUES$' { $name='**delvals.'; $kind=1; $bytes=[byte[]](0,0) }
                 '^EMPTY$' { $kind=0; $bytes=[byte[]]@() }
                 '^BINARY$' { $kind=3; $bytes=[byte[]](93,0,255) }
                 default { throw "Unexpected fixture action $action" }
@@ -81,7 +82,15 @@ function Invoke-FixtureNative($Program,$Arguments) {
                     $action = $data[$i+3]
                     if ($action -eq 'CLEAR') { continue }
                     $script:sim.pol += $data[$i..($i+3)]
-                    if ($action -match '^DWORD:(\d+)$') {
+                    if ($action -eq 'DELETEALLVALUES') {
+                        foreach ($item in $script:items | Where-Object { $_.key -eq $data[$i+1] }) {
+                            $script:sim.registry.Remove($item.name)
+                        }
+                    } elseif ($action -eq 'DELETE' -and ($script:items | Where-Object {
+                        $_.key -eq $data[$i+1] -and $_.name -eq $data[$i+2]
+                    })) {
+                        $script:sim.registry.Remove($data[$i+2])
+                    } elseif ($action -match '^DWORD:(\d+)$') {
                         $script:sim.registry[$data[$i+2]] = [pscustomobject]@{
                             Exists=$true; Kind='DWord'; Value=[int]$Matches[1]
                         }

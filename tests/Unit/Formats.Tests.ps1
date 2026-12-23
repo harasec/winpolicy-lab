@@ -57,6 +57,33 @@ InModuleScope WinPolicy {
             [IO.File]::WriteAllBytes($path,$bytes)
             { Read-RegistryPol $path } | Should -Throw '*K\V*'
         }
+        It 'ignores type and payload only for deletion directives' {
+            Write-FixturePol $path @(
+                'Computer','K','**DeL.A','SZ: '
+                'Computer','K','**DELVALS.','SZ: '
+            )
+            $gpedit = @(Read-RegistryPol $path)
+            Write-FixturePol $path @('Computer','k','a','DELETE','Computer','k','*','DELETEALLVALUES')
+            $lgpo = @(Read-RegistryPol $path)
+            $lgpo[0].Type = 3
+            @(Compare-PolicyRecords $gpedit $lgpo).Count | Should -Be 0
+            $lgpo[0].Name = '**del.b'
+            @(Compare-PolicyRecords $gpedit $lgpo).Count | Should -BeGreaterThan 0
+        }
+        It 'checks order only within keys containing a directive' {
+            Write-FixturePol $path @(
+                'Computer','K','*','DELETEALLVALUES'
+                'Computer','Other','A','DWORD:1'
+                'Computer','k','A','DWORD:1'
+                'Computer','Other','B','DWORD:2'
+                'Computer','K','B','DWORD:2'
+            )
+            $rows = @(Read-RegistryPol $path)
+            @(Compare-PolicyRecords $rows ($rows[3,0,2,4,1])).Count | Should -Be 0
+            @(Compare-PolicyRecords $rows ($rows[2,1,0,3,4])).Count | Should -BeGreaterThan 0
+            $rows[0].Name = '**SecureKey'
+            @(Compare-PolicyRecords $rows ($rows[0,1,4,3,2])).Count | Should -BeGreaterThan 0
+        }
         It 'compares names without case and preserves multiplicity, type and data' {
             Write-FixturePol $path @('Computer','K','A','DWORD:1','Computer','K','B','DWORD:2')
             $left = @(Read-RegistryPol $path)
@@ -94,6 +121,16 @@ InModuleScope WinPolicy {
             $entries[1] | Should -BeExactly "Computer`r`nK\Child`r`nD`r`nDWORD:2147483649"
             $entries[2] | Should -BeExactly "Computer`r`nK\Child`r`nQ`r`nQWORD:18446744073709551615"
             $entries[3] | Should -BeExactly "Computer`r`nK\Child`r`nB`r`nBINARY:00,0A,5D,FF"
+        }
+        It 'matches raw registry types and preserves unexpanded data' {
+            $expanded = Get-PolicyRawValue (New-FixtureRecord 'E' 2 $utf.GetBytes("%TEMP%`0"))
+            $expanded.Kind | Should -Be 'ExpandString'
+            $expanded.Value | Should -BeExactly '%TEMP%'
+            (Get-PolicyRawValue (New-FixtureRecord 'S' 1 $utf.GetBytes("a`0"))).Value | Should -BeExactly 'a'
+            $multi = Get-PolicyRawValue (New-FixtureRecord 'M' 7 $utf.GetBytes("a`0b`0`0"))
+            $multi.Value -join ',' | Should -BeExactly 'a,b'
+            (Get-PolicyRawValue (New-FixtureRecord 'B' 3 (0,255))).Value -join ',' | Should -Be '0,255'
+            (Get-PolicyRawValue (New-FixtureRecord 'Q' 11 ([BitConverter]::GetBytes([long]-1)))).Value | Should -Be -1
         }
         It 'escapes each string and distinguishes literal backslashes from list separators' {
             $rows = @(

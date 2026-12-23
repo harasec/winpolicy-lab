@@ -9,6 +9,12 @@ function New-WorkDirectory {
     [IO.Directory]::CreateDirectory($path).FullName
 }
 
+function Remove-WorkDirectory {
+    param($Path)
+    try { [IO.Directory]::Delete($Path,$true) }
+    catch { Write-Warning "Cannot remove temporary directory '$Path': $_" -WarningAction Continue }
+}
+
 function Export-EffectivePolicy {
     param($Path)
     $security = Join-Path $Path 'security.inf'
@@ -51,7 +57,7 @@ function Get-PolicyResult {
                 InDesiredState=($valid -and $null -ne $actual -and $actual -eq $item.value)
             }
         }
-    } finally { [IO.Directory]::Delete($temp,$true) }
+    } finally { Remove-WorkDirectory $temp }
 }
 
 function Get-CompleteSecurity {

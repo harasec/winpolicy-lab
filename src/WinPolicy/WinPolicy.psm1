@@ -24,6 +24,8 @@ function Backup-LocalPolicy {
     Confirm-Environment
     $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     Save-Snapshot $items $destination $items.id
+    $keys = @($items | Where-Object type -eq registry | ForEach-Object { $_.key } | Sort-Object -Unique)
+    if ($keys.Count) { $null = Read-PolicyBackup $destination $keys }
 }
 
 function Invoke-PolicyChange {
@@ -64,6 +66,7 @@ function Set-LocalPolicy {
     $ids = @($before | Where-Object { !$_.InDesiredState } | ForEach-Object { $_.Id })
     if (!$ids.Count) { return $before }
     if (!$PSCmdlet.ShouldProcess('Local computer', "Apply $($ids -join ', ')")) { return }
+    $ConfirmPreference = 'None'
     $exe = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LgpoPath)
     Confirm-Lgpo $exe
     $backup = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BackupPath)
@@ -71,7 +74,12 @@ function Set-LocalPolicy {
     $changes = @($items | Where-Object { $_.id -in $ids })
     $temp = New-WorkDirectory
     try {
-        $null = Get-RestorePlan $backup $exe $temp
+        $plan = Get-RestorePlan $backup $exe $temp
+        foreach ($id in $plan.Managed.Keys) {
+            if (!(Test-RawEquality $plan.State.Raw[$id] $plan.Managed[$id])) {
+                Write-Warning "$id differs from registry.pol. Restore will use the policy result."
+            }
+        }
         try {
             Invoke-PolicyChange $changes $backup $exe $temp
             Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
@@ -81,25 +89,27 @@ function Set-LocalPolicy {
             Save-AppliedFiles $backup
         } catch { throw "Apply failed. Restore from $backup. $_" }
         $after
-    } finally { [IO.Directory]::Delete($temp,$true) }
+    } finally { Remove-WorkDirectory $temp }
 }
 
 function Restore-LocalPolicy {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory,Position=0)][string]$BackupPath,
-        [Parameter(Mandatory,Position=1)][string]$LgpoPath
+        [Parameter(Mandatory,Position=1)][string]$LgpoPath,
+        [switch]$Force
     )
     Confirm-Environment
     $backup = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BackupPath)
     if (!$PSCmdlet.ShouldProcess('Local computer', "Restore from $backup")) { return }
+    $ConfirmPreference = 'None'
     $exe = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LgpoPath)
     Confirm-Lgpo $exe
     $temp = New-WorkDirectory
     try {
-        $plan = Get-RestorePlan $backup $exe $temp
+        $plan = Get-RestorePlan $backup $exe $temp -Force:$Force
         Invoke-RestorePlan $plan $backup $exe $temp
-    } finally { [IO.Directory]::Delete($temp,$true) }
+    } finally { Remove-WorkDirectory $temp }
 }
 
 Export-ModuleMember -Function Test-LocalPolicy, Backup-LocalPolicy, Set-LocalPolicy, Restore-LocalPolicy

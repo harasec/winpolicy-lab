@@ -142,14 +142,61 @@ InModuleScope WinPolicy {
             Get-Content "$script:dir/gpt.ini" | Should -Be 'modified'
             Should -Invoke Write-RawValue -Times 0
         }
-        It 'does not overwrite a policy-managed value directly when it drifts' {
+        It 'warns on drift and restores the last policy value after a deletion' {
             $entry = $script:items[0]
             Write-FixtureDefinition @($entry)
             $script:sim.registry.EnableMulticast = [pscustomobject]@{Exists=$true; Kind='DWord'; Value=2}
-            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$entry.key,$entry.name,'DWORD:1')
-            Set-LocalPolicy -DefinitionPath $script:def @options
-            { Restore-LocalPolicy @options } | Should -Throw '*verification*'
+            Write-FixturePol "$script:dir/Machine/registry.pol" @(
+                'Computer',$entry.key,'*','DELETEALLVALUES'
+                'Computer',$entry.key,$entry.name,'DWORD:1'
+                'Computer',($entry.key+'\child'),$entry.name,'DELETE'
+            )
+            Set-LocalPolicy -DefinitionPath $script:def @options -WarningVariable drift
+            "$drift" | Should -Match 'disable-llmnr.*policy'
+            Restore-LocalPolicy @options -WarningAction Stop
+            $script:sim.registry.EnableMulticast.Value | Should -Be 1
             Should -Invoke Write-RawValue -Times 0
+        }
+        It 'restores absence for a trailing gpedit <Directive> without raw writes' -ForEach @(
+            @{Directive='**DeL.enablemulticast'}, @{Directive='**DELVALS.'}
+        ) {
+            $entry = $script:items[0]
+            Write-FixtureDefinition @($entry)
+            $script:sim.registry.EnableMulticast = [pscustomobject]@{Exists=$true; Kind='DWord'; Value=0}
+            Write-FixturePol "$script:dir/Machine/registry.pol" @(
+                'Computer',$entry.key,$entry.name,'DWORD:0'
+                'Computer',$entry.key.ToUpperInvariant(),$Directive,'SZ: '
+            )
+            Set-LocalPolicy $script:def @options -WarningVariable drift
+            "$drift" | Should -Match 'disable-llmnr.*policy'
+            Restore-LocalPolicy @options
+            $script:sim.registry.ContainsKey($entry.name) | Should -BeFalse
+            Should -Invoke Write-RawValue -Times 0
+        }
+        It 'checks a manual backup for unreadable and unsupported records without LGPO' {
+            $pol = "$script:dir/Machine/registry.pol"
+            Set-Content $pol 'invalid'
+            { Backup-LocalPolicy $script:def $script:backup } | Should -Throw '*DNSClient*save*registry.pol*'
+            Write-FixturePol $pol @('Computer',$script:items[0].key,'bad','EMPTY')
+            { Backup-LocalPolicy $script:def "$script:backup-2" } | Should -Throw '*DNSClient*save-2*bad*'
+            Should -Invoke Invoke-Native -Times 0 -ParameterFilter { $Program -eq $script:exe }
+        }
+        It 'completes internal writes after the outer confirmation decision' {
+            $ConfirmPreference = 'Low'
+            Set-LocalPolicy $script:def @options -Confirm:$false
+            Test-Path "$script:backup/applied.xml" | Should -BeTrue
+            Restore-LocalPolicy @options -Confirm:$false
+            Test-Path "$script:backup/restoring.xml" | Should -BeFalse
+            $script:sim.minimum | Should -Be 8
+        }
+        It 'warns on cleanup failure without losing results or the original error' {
+            Mock New-WorkDirectory { "$script:dir/missing" }
+            Mock Export-EffectivePolicy { @{Security=@{MinimumPasswordLength=8}; Audit=@{}} }
+            Write-FixtureDefinition @($script:items[4])
+            (Test-LocalPolicy $script:def -WarningVariable cleanup).Actual | Should -Be 8
+            "$cleanup" | Should -Match 'missing'
+            Mock Export-EffectivePolicy { throw 'original error' }
+            { Test-LocalPolicy $script:def -WarningAction Stop } | Should -Throw '*original error*'
         }
         It 'backs up a configured security value and the local audit file' {
             $audit = "$script:dir/Machine/Microsoft/Windows NT/Audit/audit.csv"
@@ -322,22 +369,81 @@ InModuleScope WinPolicy {
             Get-Content "$script:dir/gpt.ini" | Should -Be 'outside'
             Should -Invoke Invoke-Native -Times 0 -ParameterFilter { $Arguments[0] -eq '/r' }
         }
-        It 'preserves a changed audit file and a removed gpt.ini' {
+        It 'checks audit.csv again after success and stops before all native calls unless forced' {
             $audit = Join-Path $script:dir $script:localFiles['audit.csv']
             [void][IO.Directory]::CreateDirectory((Split-Path $audit))
             Set-Content $audit 'before'
             Set-Content "$script:dir/gpt.ini" 'before'
+            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$script:items[0].key,'other','DWORD:1')
             Set-LocalPolicy $script:def @options
             $applied = Import-Clixml "$script:backup/applied.xml"
             $applied['audit.csv'].Exists | Should -BeTrue
             $applied['audit.csv'].Hash | Should -Be (Get-FileHash $audit).Hash
+            Restore-LocalPolicy @options
+            Test-Path "$script:backup/restoring.xml" | Should -BeFalse
             Set-Content $audit 'later'
             Remove-Item "$script:dir/gpt.ini"
-            Restore-LocalPolicy @options -WarningVariable skipped
-            "$skipped" | Should -Match 'audit.csv'
-            "$skipped" | Should -Match 'gpt.ini'
+            $script:sim.blocked = $true
+            Mock Invoke-Native { throw "Unexpected $Program" } -ParameterFilter { $script:sim.blocked }
+            $message = try { Restore-LocalPolicy @options } catch { $_.Exception.Message }
+            $message | Should -Match ([regex]::Escape($audit))
+            $message | Should -Match ([regex]::Escape($script:backup))
+            $message | Should -Match '-Force'
+            Test-Path "$script:backup/restoring.xml" | Should -BeFalse
             Test-Path "$script:dir/gpt.ini" | Should -BeFalse
             Get-Content $audit | Should -Be 'later'
+            $script:sim.blocked = $false
+            Restore-LocalPolicy @options -Force
+            Get-Content $audit | Should -Be 'before'
+            Get-Content "$script:dir/gpt.ini" | Should -Be 'before'
+        }
+        It 'accepts originally absent audit.csv on the next restore and refuses a new file' {
+            Write-FixtureDefinition @($script:items[7])
+            $audit = Join-Path $script:dir $script:localFiles['audit.csv']
+            [void][IO.Directory]::CreateDirectory((Split-Path $audit))
+            Mock Invoke-Native {
+                Set-Content (Join-Path $script:dir $script:localFiles['audit.csv']) 'applied'
+                Invoke-FixtureNative $Program $Arguments
+            } -ParameterFilter { $Arguments[0] -eq '/ac' }
+            Set-LocalPolicy $script:def @options
+            Restore-LocalPolicy @options
+            Test-Path $audit | Should -BeFalse
+            Restore-LocalPolicy @options -WarningAction Stop
+            Set-Content $audit 'later'
+            { Restore-LocalPolicy @options } | Should -Throw '*audit.csv*-Force*'
+            Get-Content $audit | Should -Be 'later'
+            Restore-LocalPolicy @options -Force
+            Test-Path $audit | Should -BeFalse
+        }
+        It 'rechecks gpt.ini after success and repeats the skip warning on retry' {
+            Set-LocalPolicy $script:def @options
+            Restore-LocalPolicy @options
+            Set-Content "$script:dir/gpt.ini" 'later'
+            $script:sim.failOnce = $true
+            Mock Invoke-Native {
+                if ($script:sim.failOnce) { $script:sim.failOnce = $false; throw 'failed refresh' }
+            } -ParameterFilter { $Arguments[0] -eq '/force' }
+            $message = try { Restore-LocalPolicy @options -WarningVariable first } catch { $_.Exception.Message }
+            $message | Should -Match 'failed refresh'
+            "$first" | Should -Match 'gpt.ini'
+            (Import-Clixml "$script:backup/restoring.xml").Skipped | Should -Contain 'gpt.ini'
+            Restore-LocalPolicy @options -WarningVariable retry
+            "$retry" | Should -Match 'gpt.ini'
+            Get-Content "$script:dir/gpt.ini" | Should -Be 'later'
+            Test-Path "$script:backup/restoring.xml" | Should -BeFalse
+        }
+        It 'reports all differences and overrides the pending file selection with Force' {
+            Set-LocalPolicy $script:def @options
+            Set-Content "$script:dir/gpt.ini" 'later'
+            $script:sim.minimum = 15
+            $script:sim.lockout = 7
+            Mock Invoke-Native { } -ParameterFilter { $Arguments[0] -eq '/s' }
+            { Restore-LocalPolicy @options } | Should -Throw '*MinimumPasswordLength*LockoutBadCount*'
+            Test-Path "$script:backup/restoring.xml" | Should -BeTrue
+            Mock Invoke-Native { Invoke-FixtureNative $Program $Arguments } -ParameterFilter { $Arguments[0] -eq '/s' }
+            Restore-LocalPolicy @options -Force -WarningAction Stop
+            Test-Path "$script:dir/gpt.ini" | Should -BeFalse
+            Test-Path "$script:backup/restoring.xml" | Should -BeFalse
         }
         It 'decides once before LGPO and gpupdate change gpt.ini' {
             Set-Content "$script:dir/gpt.ini" 'original'
@@ -349,6 +455,8 @@ InModuleScope WinPolicy {
                 Set-Content "$script:dir/gpt.ini" 'restore'
                 Invoke-FixtureNative $Program $Arguments
             } -ParameterFilter { $Arguments[0] -in '/force','/t' }
+            Restore-LocalPolicy @options -WarningAction Stop
+            Get-Content "$script:dir/gpt.ini" | Should -Be 'original'
             Restore-LocalPolicy @options -WarningAction Stop
             Get-Content "$script:dir/gpt.ini" | Should -Be 'original'
         }
