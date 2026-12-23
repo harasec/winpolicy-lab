@@ -1,6 +1,8 @@
 locals {
   name = "winpolicy-lab"
   tags = { Project = local.name }
+
+  hosts = !var.session_active ? [] : var.domain ? ["dc", "member"] : ["server"]
 }
 
 resource "aws_vpc" "lab" {
@@ -62,6 +64,30 @@ resource "aws_vpc_security_group_egress_rule" "web" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
+# Domain members use many ports, some of them dynamic. Only lab servers can join this group.
+resource "aws_security_group" "domain" {
+  name        = "${local.name}-domain"
+  description = "All traffic between the servers of the lab domain"
+  vpc_id      = aws_vpc.lab.id
+  tags        = { Name = "${local.name}-domain" }
+
+  ingress {
+    description = "Lab domain"
+    protocol    = "-1"
+    from_port   = 0
+    to_port     = 0
+    self        = true
+  }
+
+  egress {
+    description = "Lab domain"
+    protocol    = "-1"
+    from_port   = 0
+    to_port     = 0
+    self        = true
+  }
+}
+
 # aws_instance has no launch-time tag specification for its primary ENI.
 resource "aws_launch_template" "nic" {
   name = "${local.name}-nic"
@@ -92,17 +118,17 @@ data "aws_ami" "windows" {
 }
 
 resource "aws_instance" "lab" {
-  count = var.session_active ? 1 : 0
+  count = length(local.hosts)
 
-  ami                                  = data.aws_ami.windows[count.index].id
+  ami                                  = data.aws_ami.windows[0].id
   instance_type                        = "t3.medium"
   iam_instance_profile                 = "winpolicy-lab-ec2"
   subnet_id                            = aws_subnet.public.id
-  vpc_security_group_ids               = [aws_security_group.lab.id]
+  vpc_security_group_ids               = concat([aws_security_group.lab.id], var.domain ? [aws_security_group.domain.id] : [])
   associate_public_ip_address          = true
   instance_initiated_shutdown_behavior = "terminate"
   user_data                            = templatefile("${path.module}/user-data.ps1.tftpl", { ttl_minutes = var.ttl_minutes })
-  tags                                 = { Name = local.name }
+  tags                                 = { Name = "${local.name}-${local.hosts[count.index]}" }
   volume_tags                          = local.tags
 
   launch_template {
@@ -141,10 +167,10 @@ resource "aws_instance" "lab" {
   }
 }
 
-output "instance_id" {
-  value = one(aws_instance.lab[*].id)
+output "instance_ids" {
+  value = { for index, instance in aws_instance.lab : local.hosts[index] => instance.id }
 }
 
-output "ssm_command" {
-  value = one([for instance in aws_instance.lab : "aws --profile winpolicy --region ap-northeast-1 ssm start-session --target ${instance.id}"])
+output "ssm_commands" {
+  value = [for instance in aws_instance.lab : "aws --profile winpolicy --region ap-northeast-1 ssm start-session --target ${instance.id}"]
 }

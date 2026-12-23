@@ -1,8 +1,8 @@
 # Windows Server 2022 日本語版の検証環境
 
-東京に `t3.medium` を 1 台だけ起動する。公開 IPv4 は外向き通信に使う。受信ルールはゼロ、送信は TCP 80・443 のみ。接続には SSM を使う。暗号化した gp3 30 GiB のルートディスクは終了時に削除される。
+東京に `t3.medium` を 1 台、ドメインを試すときは 2 台起動する。公開 IPv4 は外向き通信に使う。インターネットからの受信はゼロ、外への送信は TCP 80・443 のみ。接続には SSM を使う。暗号化した gp3 30 GiB のルートディスクは終了時に削除される。
 
-**費用の目安**は Windows のインスタンス料金が 1 時間 $0.0728、既定の 3 時間で $0.2184（東京、2026-12-23 確認の提示単価）。EBS、公開 IPv4、データ転送などの料金は別途。CPU クレジットは unlimited で、ベースラインを超えて使い続けた分に追加料金がかかる（T3 は起動時のクレジットが無く、standard では初回の起動が極端に遅くなるため）。作業が終わったら期限前でも `down` する。
+**費用の目安**は Windows のインスタンス料金が 1 時間 $0.0728、既定の 3 時間で $0.2184。2 台ならその 2 倍（東京、2026-12-23 確認の提示単価）。EBS、公開 IPv4、データ転送などの料金は別途。CPU クレジットは unlimited で、ベースラインを超えて使い続けた分に追加料金がかかる（T3 は起動時のクレジットが無く、standard では初回の起動が極端に遅くなるため）。作業が終わったら期限前でも `down` する。
 
 ## 初回
 
@@ -11,7 +11,7 @@ Linux コンテナで Bash、Terraform 1.6 以上、AWS CLI v2、Session Manager
 1. 管理者が [IAM の手順](iam/README.md)でロールとインスタンスプロファイルを作り、コンテナに `winpolicy` を設定する。既存の `ops` と同じアカウントを使う。
 2. `terraform -chdir=infra/terraform init` で初期化する。
 3. `infra/session.sh network` で Terraform の plan を表示し、対象と変更内容を確認する。この段階では適用しない。
-4. `infra/session.sh network --apply` で専用 VPC、パブリックサブネット、IGW、ルート、空の既定 SG、専用 SG と NIC タグ用の起動テンプレートを作る。どちらも `ops` を使い、対象を絞るため Terraform の `-target` 警告が出る。適用時には計画を再計算し、確認入力を省略する。
+4. `infra/session.sh network --apply` で専用 VPC、パブリックサブネット、IGW、ルート、空の既定 SG、専用 SG 2 つと NIC タグ用の起動テンプレートを作る。どちらも `ops` を使い、対象を絞るため Terraform の `-target` 警告が出る。適用時には計画を再計算し、確認入力を省略する。
 
 Terraform は `aws login` 方式のプロファイルを読めない（AWS プロバイダーが `failed to load assume role` で止まる。2026-12-23 に確認）。スクリプトは `aws configure export-credentials` で得た一時的な認証情報を、Terraform の子プロセスの環境変数にだけ渡す。
 
@@ -43,6 +43,22 @@ infra/session.sh down
 
 再起動で期限は延びない。期限を過ぎてから起動した場合は `StartWhenAvailable` により実行可能になり次第動く。停止中や OS 障害時にはタスクが動かないので、費用の上限としては使えない。
 
+## ドメインを試すとき
+
+```bash
+infra/session.sh up --domain
+infra/domain.sh
+infra/session.sh run dc -- 'Get-ADDomain'
+infra/session.sh push member
+infra/session.sh run member -- 'gpresult /r /scope computer'
+infra/session.sh down
+```
+
+- `up --domain` は、ドメインコントローラー（`dc`）とメンバーサーバー（`member`）を起動する。2 台の間だけは、専用 SG がすべての通信を許可する。この SG は 1 台のときには付かない。
+- `domain.sh` は `lab.test` のフォレストを作り、メンバーサーバーを `OU=Servers` に参加させる。オフライン参加（`djoin`）を使うので、管理者のパスワードは要らない。参加用の情報は画面に出さないが、SSM のコマンド履歴には残る。2 台を消せば使えなくなる。
+- 2 台のときは、`push`、`run`、`reboot`、`rdp` に `dc` か `member` を付ける。付けないとエラーになる。
+- メンバーサーバーの DNS は DC に向く。DC を先に止めると、メンバーサーバーは SSM につながらなくなる。消すのは `down` で一度に行う。
+
 ## RDP
 
 1. `up` が出力した `ssm_command` で対話シェルを開く。セッション記録や端末録画で入力が保存されない環境で、利用者本人が `net user Administrator *` を実行し、非表示のプロンプトにだけパスワードを 2 回入力する。値をコマンド、スクリプト、チャット、記録に残さない。`run` は使わない。
@@ -66,4 +82,4 @@ infra/session.sh down
 
 ## オフライン試験
 
-`infra/tests/run.sh` を実行する。ShellCheck、jq、zip、unzip、GNU の `timeout` などを使用する。AWS CLI・Terraform・sleep は一時ディレクトリの偽物に差し替える。実際の AWS 認可、Windows タスクや RDP の動作は試験対象外。
+`infra/tests/run.sh` を実行する。ShellCheck、jq、zip、unzip、GNU の `timeout` などを使用する。AWS CLI・Terraform・sleep は一時ディレクトリの偽物に差し替える。`domain.sh` は、呼び出しの順番と値の検査だけを確かめる。実際の AWS 認可、ドメインの構築、Windows タスクや RDP の動作は試験対象外。

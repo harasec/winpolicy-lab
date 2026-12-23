@@ -11,7 +11,7 @@ Windows Server 2022 のローカルポリシーを PowerShell で変更し、確
 | 適用の道具 | Microsoft の `LGPO.exe` v3.0。リポジトリには入れず、取得してハッシュを照合する |
 | 確認の道具 | 適用とは別の道具（レジストリの読み取り、`secedit /export`、`auditpol`）で読み戻す |
 | 普段の検証 | GitHub Actions の `windows-2022`（英語版、Windows PowerShell 5.1） |
-| 必要時の検証 | 東京の EC2 `t3.medium` 1 台（日本語版）。SSM で接続し、受信ポートは開けない。起動の 3 時間後に自動で削除 |
+| 必要時の検証 | 東京の EC2 `t3.medium` 1 台、ドメインを試すときは 2 台（日本語版）。SSM で接続し、受信ポートは開けない。起動の 3 時間後に自動で削除 |
 | AWS の権限 | 個人アカウントに、タグ `Project=winpolicy-lab` の資源だけを操作できる専用ロールを作る |
 
 ## LGPO の注意点（v3.0）

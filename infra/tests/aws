@@ -14,6 +14,10 @@ printf '%s\n' "$*" >> "$work/aws.log"
 case "$1 $2" in
     'ec2 describe-instances')
         [[ $4 == Name=tag:Project,Values=winpolicy-lab && $5 == *stopped* ]]
+        if [[ -f $work/active && $scenario == domain* ]]; then
+            printf '{"Reservations":[{"Instances":[{"InstanceId":"i-aaaaaaaa","State":{"Name":"running"},"LaunchTime":"%s"}]},{"Instances":[{"InstanceId":"i-bbbbbbbb","State":{"Name":"running"},"LaunchTime":"%s"}]}]}\n' "${MOCK_LAUNCH:?}" "$MOCK_LAUNCH"
+            exit 0
+        fi
         if [[ -f $work/active ]]; then
             printf '{"Reservations":[{"Instances":[{"InstanceId":"i-aaaaaaaa","State":{"Name":"running"},"LaunchTime":"%s"}]}]}\n' "${MOCK_LAUNCH:?}"
             exit 0
@@ -51,7 +55,8 @@ case "$1 $2" in
             echo '{"NetworkInterfaces":[]}'
         fi ;;
     'ssm describe-instance-information')
-        [[ $4 == 'Key=InstanceIds,Values=i-aaaaaaaa' ]]
+        [[ $4 == 'Key=InstanceIds,Values=i-aaaaaaaa' || ( $scenario == domain* && $4 == 'Key=InstanceIds,Values=i-bbbbbbbb' ) ]]
+        if [[ $scenario == domain_offline && $4 == *i-bbbbbbbb ]]; then echo '{"InstanceInformationList":[]}'; exit 0; fi
         if [[ $scenario == ping_failure ]]; then echo AccessDenied >&2; exit 1; fi
         if [[ $scenario == offline || ( $scenario == launch && ! -f $work/ping ) ]]; then
             touch "$work/ping"
@@ -62,12 +67,16 @@ case "$1 $2" in
     'ssm send-command')
         [[ $3 == --cli-input-json && $4 == file://* ]]
         cp "${4#file://}" "$work/request"
-        jq -e '.InstanceIds==["i-aaaaaaaa"] and .DocumentName=="AWS-RunPowerShellScript"' "$work/request" >/dev/null
+        jq -e --arg scenario "$scenario" '(.InstanceIds==["i-aaaaaaaa"] or
+            (.InstanceIds==["i-bbbbbbbb"] and ($scenario | startswith("domain")))) and
+            .DocumentName=="AWS-RunPowerShellScript"' "$work/request" >/dev/null
+        jq -r '.InstanceIds[0]' "$work/request" >> "$work/targets"
         echo '{"Command":{"CommandId":"cmd-test"}}' ;;
     'ssm get-command-invocation')
-        [[ $3 == --command-id && $4 == cmd-test && $5 == --instance-id && $6 == i-aaaaaaaa ]]
+        [[ $3 == --command-id && $4 == cmd-test && $5 == --instance-id ]]
+        [[ $6 == "$(jq -r '.InstanceIds[0]' "$work/request")" ]]
         case "$scenario" in
-            launch|boundary|expired|too_late|malformed|missing|cleanup_failure)
+            launch|boundary|expired|too_late|malformed|missing|cleanup_failure|domain|domain_offline)
                 jq -e '.Parameters.commands[0] | contains("WinPolicyLabShutdown") and contains("StartBoundary")' "$work/request" >/dev/null
                 if [[ $scenario == missing || $scenario == cleanup_failure ||
                       ( $scenario == launch && ! -f $work/first ) ]]; then
@@ -91,7 +100,7 @@ case "$1 $2" in
                 echo '{"Status":"Success","ResponseCode":0}' ;;
             unchanged)
                 printf '%s\n' '{"Status":"Success","StandardOutputContent":"100","ResponseCode":0}' ;;
-            reboot)
+            reboot|domain_reboot)
                 jq -e '.Parameters.commands[0] | contains("LastBootUpTime")' "$work/request" >/dev/null
                 if [[ -f $work/old ]]; then
                     printf '%s\n' '{"Status":"Success","StandardOutputContent":"200\r\n","ResponseCode":0}'
@@ -105,7 +114,7 @@ case "$1 $2" in
             *) echo '{"Status":"Success","ResponseCode":0}' ;;
         esac ;;
     'ec2 reboot-instances')
-        [[ $3 == --instance-ids && $4 == i-aaaaaaaa ]]
+        [[ $3 == --instance-ids && $4 == i-aaaaaaaa || ( $scenario == domain_reboot && $4 == i-bbbbbbbb ) ]]
         touch "$work/reboot" ;;
     'ssm start-session')
         [[ $3 == --target && $4 == i-aaaaaaaa && $5 == --document-name ]]
