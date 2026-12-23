@@ -62,9 +62,14 @@ function Invoke-Lgpo {
     Invoke-Native $Path $Arguments
 }
 
+function Get-UserHiveName {
+    [Microsoft.Win32.Registry]::Users.GetSubKeyNames()
+}
+
 function Read-RawValue {
-    param($Item)
-    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Item.key)
+    param($Item, [string]$UserSid)
+    if ($UserSid) { $key = [Microsoft.Win32.Registry]::Users.OpenSubKey("$UserSid\$($Item.key)") }
+    else { $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Item.key) }
     try {
         if ($key -and $key.GetValueNames() -contains $Item.name) {
             $kind = $key.GetValueKind($Item.name).ToString()

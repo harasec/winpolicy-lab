@@ -36,12 +36,16 @@ function Read-AuditMap {
 function Write-AuditOverlay {
     param($Source, $Items, $Path)
     $changes = @{}
-    foreach ($item in $Items) { $changes[$item.guid] = $item.value }
+    foreach ($item in $Items) { $changes[$item.guid] = $item }
     $labels = @('No Auditing','Success','Failure','Success and Failure')
     $encoding = Get-AuditEncoding $Source
     $lines = foreach ($line in [IO.File]::ReadAllLines($Source,$encoding)) {
         if ($line -match $script:auditRow -and $changes.ContainsKey($Matches.guid)) {
-            $setting = $changes[$Matches.guid]
+            $change = $changes[$Matches.guid]
+            $setting = $change.value
+            if ($change.accept.include) {
+                $setting = ([int]$Matches.setting -band 3) -bor $setting
+            }
             "$($Matches.prefix)$($labels[$setting]),,$setting"
             $changes.Remove($Matches.guid)
         } else { $line }
@@ -51,20 +55,54 @@ function Write-AuditOverlay {
 }
 
 function Read-Security {
-    param($Path)
+    param($Path, [switch]$AllowMissingRights)
     $section = ''
-    $values = @{}
+    $values = @{Rights=@{}}
     foreach ($line in [IO.File]::ReadAllLines($Path, [Text.Encoding]::Default)) {
         if ($line -match '^\s*\[([^\]]+)\]') { $section = $Matches[1] }
-        elseif ($section -in 'System Access','Registry Values' -and $line -match '^\s*([^=]+?)\s*=\s*(.*?)\s*$') {
-            $values[$Matches[1]] = $Matches[2]
+        elseif ($section -in 'System Access','Registry Values','Privilege Rights' -and $line -match '^\s*([^=]+?)\s*=\s*(.*?)\s*$') {
+            if ($section -eq 'Privilege Rights') {
+                $values.Rights[$Matches[1]] = @(ConvertFrom-RightAssignment $Matches[2])
+            } else { $values[$Matches[1]] = $Matches[2] }
         }
+    }
+    # secedit omits unassigned rights, so a usable export has at least one assignment.
+    if (!$AllowMissingRights -and !($values.Rights.Keys | Where-Object {
+        $_ -in $script:knownRights -and $values.Rights[$_].Count
+    })) {
+        throw "Missing or empty [Privilege Rights] in $Path."
     }
     $values
 }
 
+function Format-InfElement {
+    param([string]$Text)
+    # Outside quotes, a semicolon starts a comment and an outer space or a final backslash is lost.
+    if ($Text -match '[,;"]|\A\s|[\s\\]\z') { return '"' + $Text.Replace('"','""') + '"' }
+    $Text
+}
+
+function ConvertTo-InfValue {
+    param($Item)
+    if ($Item.templateKind -eq 'MULTI_SZ' -or $Item.kind -eq 'MULTI_SZ') {
+        $parts = foreach ($part in $Item.value) { Format-InfElement $part }
+        return '7,' + ($parts -join ',')
+    }
+    if ($Item.kind -eq 'DWORD') { return "4,$($Item.value)" }
+    $type = @{SZ=1; EXPAND_SZ=2}[$Item.kind]
+    '{0},"{1}"' -f $type,$Item.value.Replace('"','""')
+}
+
+function Get-RestoredSystemName {
+    param($Items)
+    $names = @($Items | ForEach-Object { $_.name })
+    if ($names | Where-Object { $_ -in $script:lockoutKeys }) { $names += $script:lockoutKeys }
+    $names | Select-Object -Unique
+}
+
 function Get-SecurityTemplate {
-    param($Items, $Original)
+    param($Items, $Original, $Current)
+    $rights = @($Items | Where-Object type -eq right)
     $system = @($Items | Where-Object section -eq 'System Access')
     $registry = @($Items | Where-Object section -eq 'Registry Values')
     '[Unicode]'
@@ -74,25 +112,47 @@ function Get-SecurityTemplate {
     'Revision=1'
     if ($system.Count) {
         '[System Access]'
-        $names = @($system | ForEach-Object { $_.name })
         if ($null -ne $Original) {
-            if ($names | Where-Object { $_ -in $script:lockoutKeys }) { $names += $script:lockoutKeys }
-            foreach ($name in $names | Select-Object -Unique) {
-                if ($Original[$name] -notmatch '\A-?[0-9]+\z') { throw "Missing or invalid backup for $name" }
+            foreach ($name in Get-RestoredSystemName $system) {
+                if ($Original[$name] -notmatch '\A(?:-?[0-9]+|"[^"\r\n\x00]+")\z') { throw "Missing or invalid backup for $name" }
                 "$name = $($Original[$name])"
             }
         } else {
-            foreach ($item in $system) { "$($item.name) = $($item.value)" }
+            foreach ($item in $system) {
+                if ($item.value -is [string]) { '{0} = "{1}"' -f $item.name,$item.value }
+                else { "$($item.name) = $($item.value)" }
+            }
         }
     }
     if ($registry.Count) {
         '[Registry Values]'
         foreach ($item in $registry) {
             $name = "MACHINE\$($item.key)\$($item.name)"
-            if ($null -eq $Original) { "$name=4,$($item.value)" }
+            if ($null -eq $Original) { "$name=$(ConvertTo-InfValue $item)" }
             elseif ($Original.ContainsKey($name)) { "$name=$($Original[$name])" }
         }
     }
+    if ($rights.Count) {
+        '[Privilege Rights]'
+        foreach ($item in $rights) {
+            $members = $item.value
+            if ($null -ne $Original) {
+                $members = @(Get-RightAssignment $Original $item.name)
+            } elseif ($item.accept.include) {
+                $saved = @(Get-RightAssignment $Current $item.name)
+                $members = @(($saved + $members) | Sort-Object -Unique)
+            }
+            Format-RightAssignment $item.name $members
+        }
+    }
+}
+
+function ConvertTo-LgpoAction {
+    param($Item)
+    if ($Item.absent) { return 'DELETE' }
+    if ($Item.kind -eq 'DWORD') { return "DWORD:$($Item.value)" }
+    $prefix = @{SZ='SZ:'; EXPAND_SZ='EXSZ:'; MULTI_SZ='MULTISZ:'}[$Item.kind]
+    ConvertTo-LgpoString $prefix ($Item.value -join "`0")
 }
 
 function ConvertTo-LgpoValue {
@@ -122,6 +182,11 @@ function ConvertTo-LgpoValue {
         if ($value -match '\A\x00|\x00\x00|\x00\z') { throw 'Empty MULTISZ element.' }
     } elseif ($value.Contains("`0")) { throw 'Embedded string terminator.' }
 
+    ConvertTo-LgpoString $prefix $value
+}
+
+function ConvertTo-LgpoString {
+    param([string]$Prefix, [string]$Value)
     # Escape literal backslashes before inserting escapes and MULTISZ separators.
     return $prefix + $value.Replace('\','\\').Replace("`r",'\r').Replace("`n",'\n').Replace("`0",'\0')
 }

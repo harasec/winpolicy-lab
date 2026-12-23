@@ -1,0 +1,69 @@
+[
+  {
+    "id": "title", "description": "Sample title", "type": "registry",
+    "key": "Software\\Policies\\WinPolicyLab", "name": "Title", "kind": "SZ", "value": "A, B; \"C\" 日本語"
+  },
+  {
+    "id": "list", "description": "Sample list", "type": "registry",
+    "key": "Software\\Policies\\WinPolicyLab", "name": "List", "kind": "MULTI_SZ", "value": ["First", "Second"]
+  },
+  {
+    "id": "share", "description": "Share pattern", "type": "registry",
+    "key": "Software\\Policies\\WinPolicyLab", "name": "\\\\*\\NETLOGON", "kind": "EXPAND_SZ", "value": "%SystemRoot%\\Temp"
+  },
+  {
+    "id": "obsolete", "description": "Remove obsolete value", "type": "registry",
+    "key": "Software\\Policies\\WinPolicyLab", "name": "Obsolete", "absent": true
+  },
+  {
+    "id": "caption", "description": "Sample caption", "type": "security", "section": "Registry Values",
+    "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+    "name": "LegalNoticeCaption", "kind": "SZ", "value": "A, B; \"C\" 日本語"
+  },
+  {
+    "id": "labels", "description": "Sample labels", "type": "security", "section": "Registry Values",
+    "key": "Software\\WinPolicyLab", "name": "Labels", "kind": "MULTI_SZ", "value": ["Blue; dark", "Green"]
+  },
+  {
+    "id": "message", "description": "Sample message", "type": "security", "section": "Registry Values",
+    "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+    "name": "LegalNoticeText", "kind": "SZ", "templateKind": "MULTI_SZ", "value": "Sample, lab; message 日本語",
+    "accept": {"not": ["", "Original notice"]}
+  },
+  {
+    "id": "guest", "description": "Guest alias", "type": "security", "section": "System Access",
+    "name": "NewGuestName", "value": "WinPolicyLabGuest"
+  },
+  {
+    "id": "empty", "description": "No assignment", "type": "right", "name": "SeTcbPrivilege", "value": []
+  },
+  {
+    "id": "deny-batch", "description": "Exact assignment", "type": "right",
+    "name": "SeDenyBatchLogonRight", "value": ["S-1-5-32-546"]
+  },
+  {
+    "id": "deny-service", "description": "Additional assignment", "type": "right",
+    "name": "SeDenyServiceLogonRight", "value": ["S-1-5-32-546"], "accept": {"include": true}
+  },
+  {
+    "id": "deny-interactive", "description": "Replace an account assigned by name", "type": "right",
+    "name": "SeDenyInteractiveLogonRight", "value": ["S-1-5-32-546"]
+  },
+  {
+    "id": "limit", "description": "Sample interval", "type": "registry",
+    "key": "Software\\Policies\\WinPolicyLab", "name": "Limit", "kind": "DWORD",
+    "value": 3, "accept": {"min": 2, "max": 4}
+  },
+  {
+    "id": "no-list", "description": "Empty list", "type": "registry",
+    "key": "Software\\Policies\\WinPolicyLab", "name": "EmptyList", "kind": "MULTI_SZ", "value": []
+  },
+  {
+    "id": "no-labels", "description": "Empty template list", "type": "security", "section": "Registry Values",
+    "key": "Software\\WinPolicyLab", "name": "EmptyLabels", "kind": "MULTI_SZ", "value": []
+  },
+  {
+    "id": "guid-key", "description": "GUID in a key", "type": "registry",
+    "key": "Software\\Policies\\WinPolicyLab\\{6d1f0c52-3f0e-4c1b-9a53-2f5f4f1c7a10}", "name": "Flag", "kind": "DWORD", "value": 1
+  }
+]

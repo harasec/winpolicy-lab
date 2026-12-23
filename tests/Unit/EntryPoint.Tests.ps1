@@ -6,13 +6,27 @@ Describe 'Invoke-WinPolicy' {
         [void][IO.Directory]::CreateDirectory($folder)
         Set-Content "$folder/WinPolicy.psd1" "@{RootModule='Stub.psm1';ModuleVersion='1.0'}"
         Set-Content "$folder/Stub.psm1" @'
-function Test-LocalPolicy($DefinitionPath) {
+function Test-LocalPolicy($DefinitionPath,$Profile,[switch]$Effective,$Include,$Exclude,$ExceptionPath) {
+    if ($DefinitionPath -eq 'selection') {
+        if (($Include -join '/') -ne '18.10/2.3.11' -or ($Exclude -join '/') -ne 'X/Y' -or
+            $ExceptionPath -ne 'skip.json') { throw 'Missing selection' }
+        return [pscustomobject]@{Status='Exception';InDesiredState=$null}
+    }
+    if ($DefinitionPath -eq 'missing') {
+        [pscustomobject]@{Status='Exception';InDesiredState=$null}
+        return [pscustomobject]@{Status='NotEvaluated';InDesiredState=$false}
+    }
+    if ($DefinitionPath -eq 'profiles') {
+        if (!$Effective -or ($Profile -join '/') -ne 'A/B') { throw 'Missing profiles' }
+        return [pscustomobject]@{Status='Compliant';InDesiredState=$true}
+    }
     if ($DefinitionPath -eq 'error') { throw 'test error' }
-    [pscustomobject]@{InDesiredState=($DefinitionPath -eq 'match')}
+    $status = if ($DefinitionPath -eq 'match') { 'Compliant' } else { 'NonCompliant' }
+    [pscustomobject]@{InDesiredState=($DefinitionPath -eq 'match');Status=$status}
 }
 function Set-LocalPolicy {
     [CmdletBinding(SupportsShouldProcess)]
-    param($DefinitionPath,$BackupPath,$LgpoPath)
+    param($DefinitionPath,$BackupPath,$LgpoPath,$Profile,$Include,$Exclude,$ExceptionPath)
     if ($BackupPath -eq 'record') { Set-Content "$PSScriptRoot/received.txt" $DefinitionPath,$LgpoPath }
     $PSBoundParameters
 }
@@ -47,6 +61,51 @@ function Restore-LocalPolicy {
         $received = @(Get-Content "$folder/received.txt")
         $received.Count | Should -Be 2
         foreach ($path in $received) { Test-Path -LiteralPath $path -PathType Leaf | Should -BeTrue }
+    }
+    It 'splits profiles under File and forwards Effective only for Test' {
+        $program = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        & $program -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $entry -Action Test `
+            -DefinitionPath profiles -Profile 'A,B' -Effective | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $options = & $entry -Action Apply -BackupPath save -Profile 'A,B','C'
+        $options.Profile -join '/' | Should -Be 'A/B/C'
+        foreach ($action in 'Apply','Restore') {
+            & $entry -Action $action -BackupPath save -Effective 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+        & $entry -Action Restore -BackupPath save -Profile A 2>$null
+        $LASTEXITCODE | Should -Be 1
+        $message = & $entry -Action Apply -BackupPath save -Profile 1.10,2 2>&1
+        $LASTEXITCODE | Should -Be 1
+        "$message" | Should -Match 'quot'
+    }
+    It 'preserves quoted selectors, splits File arguments and uses the status for exceptions' {
+        $program = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        & $program -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $entry -Action Test `
+            -DefinitionPath selection -Include '18.10,2.3.11' -Exclude 'X,Y' -ExceptionPath skip.json | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        & $entry -Action Test -DefinitionPath missing | Out-Null
+        $LASTEXITCODE | Should -Be 2
+        $argsReceived=& $entry -Action Apply -BackupPath save -Include ' 18.10 ','X,Y' -Exclude ' B ' -ExceptionPath skip.json
+        $argsReceived.Include -join '/' | Should -Be '18.10/X/Y'
+        $argsReceived.Exclude -join '/' | Should -Be 'B'
+        $argsReceived.ExceptionPath | Should -Be 'skip.json'
+    }
+    It 'rejects numeric and empty selectors before coercion and forbids all filters on Restore' {
+        foreach ($key in 'Include','Exclude','ExceptionPath') {
+            $params=@{}
+            $params[$key]='x'
+            & $entry -Action Restore -BackupPath save @params 2>$null
+            $LASTEXITCODE | Should -Be 1
+            if ($key -eq 'ExceptionPath') { continue }
+            $params[$key]=@(18.10,'2.3.11')
+            $message=& $entry -Action Test -DefinitionPath match @params 2>&1
+            $LASTEXITCODE | Should -Be 1
+            "$message" | Should -Match 'quot'
+            $params[$key]='X,,Y'
+            & $entry -Action Test -DefinitionPath match @params 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
     }
     It 'accepts Force only for Restore' {
         $options = & $entry -Action Restore -BackupPath save -Force

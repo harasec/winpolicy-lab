@@ -18,6 +18,10 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             }
             if ($failure) { throw $failure }
         }
+        function Invoke-ForEvery($Values, $Body) {
+            $failures = @(foreach ($value in $Values) { try { & $Body $value | Out-Null } catch { "${value}: $_" } })
+            if ($failures.Count) { throw ($failures -join "`n") }
+        }
         function Assert-Lines([string[]]$Expected, [string[]]$Actual) {
             $diff = @(Compare-Object (@('start') + $Expected) (@('start') + $Actual) -CaseSensitive)
             if ($diff.Count) {
@@ -55,8 +59,11 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                     else { "$($row.Type) $($row.Size) $([BitConverter]::ToString($row.Data))" }
                     "pol $key $($row.Name.ToUpperInvariant()) $data"
                 }
+                foreach ($name in $security.Rights.Keys) {
+                    foreach ($sid in $security.Rights[$name]) { "right $name $sid" }
+                }
                 foreach ($item in $items) {
-                    if ($item.type -eq 'audit') { continue }
+                    if ($item.type -in 'audit','right') { continue }
                     if ($item.section -eq 'System Access') { $value = $security[$item.name] }
                     else { $value = $state.Raw[$item.id] | Select-Object Exists,Kind,Value | ConvertTo-Json -Compress }
                     "raw $($item.id) $value"
@@ -79,6 +86,14 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                 Invoke-Lgpo $Exe @('/t',$File) | Out-Null
                 Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
             } $Text $exe "$TestDrive/seed.txt"
+        }
+        function Invoke-SeedRight($Line) {
+            & $module {
+                param($Line,$Exe,$File)
+                $header = '[Unicode]','Unicode=yes','[Version]','signature="$CHICAGO$"','Revision=1','[Privilege Rights]'
+                Write-UnicodePolicy $File (@($header) + $Line)
+                Invoke-Lgpo $Exe @('/s',$File) | Out-Null
+            } $Line $exe "$TestDrive/seed.inf"
         }
         function Assert-Restored($Before,$Label,$DefinitionPath) {
             $after = @(Get-Observation $Label $DefinitionPath)
@@ -125,6 +140,102 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             Assert-Lines ($before -match '^other ') ($updated -match '^other ')
         }
         Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
+    It 'round trips typed settings and compares every right across refreshes' {
+        $fixture = "$root/tests/Integration/types.json"
+        $initial = @(Test-LocalPolicy $fixture)
+        foreach ($row in $initial | Where-Object Type -eq right) {
+            if ($row.Id -eq 'empty') { $row.Actual | Should -BeNullOrEmpty }
+            foreach ($sid in $row.Actual) { $sid | Should -Be 'S-1-5-32-546' }
+        }
+        # Windows stores a blank message as a lone terminator, which must not count as set.
+        ($initial | Where-Object Id -eq message).Status | Should -Be 'NonCompliant'
+        $items = @(& $module { param($Path) Read-Definition $Path } $fixture)
+        $seeded = @{
+            obsolete = @{Exists=$true;Kind='String';Value='old'}
+            message = @{Exists=$true;Kind='String';Value='Original notice'}
+            labels = @{Exists=$true;Kind='MultiString';Value=@('Old one','Old two')}
+        }
+        $original = @{}
+        foreach ($id in $seeded.Keys) {
+            $original[$id] = & $module { param($Item) Read-RawValue $Item } ($items | Where-Object id -eq $id)
+        }
+        Invoke-WithCleanup {
+            # Seed a live value so DELETE must run even on a clean machine, and a message without the
+            # extra terminator that the security template adds.
+            foreach ($id in $seeded.Keys) {
+                & $module { param($Item,$Raw) Write-RawValue $Item $Raw } ($items | Where-Object id -eq $id) $seeded[$id]
+            }
+            # The export lists the guest by name, and the same run renames that account.
+            Invoke-SeedRight 'SeDenyInteractiveLogonRight = Guest','SeDenyBatchLogonRight = *S-1-5-32-546,*S-1-5-32-551'
+            $before = @(Get-Observation 'before' $fixture)
+            ($before -match '^right SeDenyInteractiveLogonRight S-1-5-21-[0-9-]+-501$') | Should -Not -BeNullOrEmpty
+            @($before -match '^right SeDenyBatchLogonRight ').Count | Should -Be 2
+            Assert-RoundTrip $before $fixture {
+                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 16
+                Assert-Applied @(Test-LocalPolicy $fixture) 16
+                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 16
+                & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
+                Assert-Applied @(Test-LocalPolicy $fixture) 16
+                $expected = ($items | Where-Object id -eq message).value
+                (Test-LocalPolicy $fixture -Include 'message').Actual | Should -BeExactly $expected
+                $updated = @(Get-Observation 'updated' $fixture)
+                ($updated -match ' \*\*DEL\.OBSOLETE delete$') | Should -Not -BeNullOrEmpty
+            }
+        } {
+            Invoke-WithCleanup {
+                Invoke-ForEvery $seeded.Keys {
+                    param($Id)
+                    & $module { param($Item,$Raw) Write-RawValue $Item $Raw } ($items | Where-Object id -eq $Id) $original[$Id]
+                }
+            } {
+                Invoke-SeedRight @(foreach ($row in $initial | Where-Object Id -in 'deny-interactive','deny-batch') {
+                    & $module { param($Item,$Members) Format-RightAssignment $Item.name $Members } `
+                        ($items | Where-Object id -eq $row.Id) $row.Actual
+                })
+            }
+            # The seeds must be gone, or a later run would start from a different state.
+            $final = @(Test-LocalPolicy $fixture)
+            foreach ($row in $initial) {
+                $last = $final | Where-Object Id -eq $row.Id
+                "$($row.Id) $($last.Actual -join '|')" | Should -BeExactly "$($row.Id) $($row.Actual -join '|')"
+            }
+        }
+        Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
+    It 'evaluates user policies in every loaded profile' {
+        $path = 'Software\Policies\WinPolicyLab'
+        $fixture = Join-Path $TestDrive 'user.json'
+        $item = @{id='user'; description='fixture'; type='registry'; scope='user'; key=$path; name='Flag'; kind='DWORD'; value=1}
+        ConvertTo-Json -InputObject @($item) | Set-Content $fixture -Encoding UTF8
+        $users = [Microsoft.Win32.Registry]::Users
+        $sids = @($users.GetSubKeyNames() -match '\AS-1-(5-21|12-1)(-[0-9]+)+\z')
+        if (!$sids.Count) {
+            # Nobody is signed in, for example when the tests run as SYSTEM.
+            (Test-LocalPolicy $fixture -Effective).Status | Should -Be 'NotEvaluated'
+            return
+        }
+        foreach ($sid in $sids) {
+            $existing = $users.OpenSubKey("$sid\$path")
+            if ($existing) { $existing.Dispose(); throw "Unexpected key in $sid." }
+        }
+        function Write-UserFlag($Sid, $Value) {
+            $key = $users.CreateSubKey("$Sid\$path")
+            try { $key.SetValue('Flag', $Value, 'DWord') } finally { $key.Dispose() }
+        }
+        Invoke-WithCleanup {
+            (Test-LocalPolicy $fixture -Effective).Status | Should -Be 'NonCompliant'
+            foreach ($sid in $sids) { Write-UserFlag $sid 1 }
+            $row = Test-LocalPolicy $fixture -Effective
+            $row.Status | Should -Be 'Compliant'
+            @($row.Actual) -join ',' | Should -Be '1'
+            Write-UserFlag $sids[-1] 0
+            (Test-LocalPolicy $fixture -Effective).Status | Should -Be 'NonCompliant'
+        } {
+            Invoke-ForEvery $sids { param($Sid) $users.DeleteSubKeyTree("$Sid\$path", $false) }
+        }
     }
 
     It 'restores existing typed records and deletion directives under a changed key' {

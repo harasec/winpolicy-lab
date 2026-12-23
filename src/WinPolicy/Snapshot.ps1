@@ -20,42 +20,65 @@ function Export-EffectivePolicy {
     $security = Join-Path $Path 'security.inf'
     $audit = Join-Path $Path 'effective.csv'
     $log = Join-Path $Path 'export.log'
-    Invoke-Native secedit.exe @('/export','/cfg',$security,'/areas','SECURITYPOLICY','/log',$log,'/quiet') | Out-Null
+    Invoke-Native secedit.exe @('/export','/cfg',$security,'/areas','SECURITYPOLICY','USER_RIGHTS','/log',$log,'/quiet') | Out-Null
     Invoke-Native auditpol.exe @('/backup',"/file:$audit") | Out-Null
     [pscustomobject]@{Security=(Read-Security $security); Audit=(Read-AuditMap $audit)}
 }
 
+function Format-PolicyResult {
+    param($Item, $Actual, $PolicyValue, $Valid, $Reason, [switch]$NotEvaluated)
+    $status = if ($null -ne $Reason) { 'Exception' }
+    elseif ($NotEvaluated) { 'NotEvaluated' }
+    elseif ($Valid) { 'Compliant' }
+    else { 'NonCompliant' }
+    [pscustomobject]@{
+        Id=$Item.id; Ref=$Item.ref; Type=$Item.type; Desired=$Item.value; Actual=$Actual
+        PolicyValue=$PolicyValue; InDesiredState=$Valid; Status=$status; Reason=$Reason
+    }
+}
+
 function Get-PolicyResult {
-    param($Items)
+    param($Items, [switch]$Effective)
     $temp = New-WorkDirectory
     try {
-        $effective = Export-EffectivePolicy $temp
+        $export = Export-EffectivePolicy $temp
         $keys = @($Items | Where-Object type -eq registry | ForEach-Object { $_.key })
-        if ($keys.Count) {
+        if (!$Effective -and $keys.Count) {
             $pol = Join-Path (Get-PolicyRoot) $script:localFiles['registry.pol']
             $records = @(Read-RegistryPol $pol $keys)
         }
+        if ($Items.scope -contains 'user') {
+            $hives = @(Get-UserHiveName | Where-Object { $_ -match '\AS-1-(5-21|12-1)(-[0-9]+)+\z' })
+        }
         foreach ($item in $Items) {
+            $notEvaluated = $false
             $policyValue = $null
-            $valid = $true
             $actual = $null
-            if ($item.type -eq 'audit') {
-                $actual = $effective.Audit[$item.guid]
-            } elseif ($item.type -eq 'security' -and $item.section -eq 'System Access') {
-                if ($effective.Security.ContainsKey($item.name)) { $actual = [int]$effective.Security[$item.name] }
-            } else {
-                $raw = Read-RawValue $item
-                $valid = $raw.Exists -and $raw.Kind -eq 'DWord'
+            if ($item.scope -eq 'user') {
+                $notEvaluated = !$hives.Count
+                $result = Get-UserRegistryResult $item $hives
+                $actual = $result.Actual
+                $valid = $result.Valid
+            } elseif ($item.key) {
+                $raw = ConvertTo-RegistryObservation (Read-RawValue $item)
                 $actual = $raw.Value
-                if ($item.type -eq 'registry') {
-                    $policyValue = Get-PolicyDword $records $item
-                    $valid = $valid -and $null -ne $policyValue -and $policyValue -eq $item.value
+                $valid = Test-RegistryState $item $raw
+                if ($item.type -eq 'registry' -and !$Effective) {
+                    $policy = ConvertTo-RegistryObservation (Get-PolicyState $records $item)
+                    $policyValue = $policy.Value
+                    $valid = $valid -and (Test-RegistryState $item $policy)
                 }
+            } else {
+                if ($item.type -eq 'audit') { $actual = $export.Audit[$item.guid] }
+                elseif ($item.type -eq 'right') { $actual = @(Get-RightAssignment $export.Security $item.name) }
+                else {
+                    $text = $export.Security[$item.name]
+                    if ($text -match '\A"([^"]*)"\z') { $actual = $Matches[1] }
+                    elseif ($text -match '\A-?[0-9]+\z') { $actual = [int]$text }
+                }
+                $valid = Test-Acceptance $item $actual
             }
-            [pscustomobject]@{
-                Id=$item.id; Type=$item.type; Desired=$item.value; Actual=$actual; PolicyValue=$policyValue
-                InDesiredState=($valid -and $null -ne $actual -and $actual -eq $item.value)
-            }
+            Format-PolicyResult $item $actual $policyValue $valid -NotEvaluated:$notEvaluated
         }
     } finally { Remove-WorkDirectory $temp }
 }
@@ -95,20 +118,25 @@ function Save-Snapshot {
             throw "Missing audit GUID: $($item.guid)"
         }
     }
-    $security = @($Items | Where-Object { $_.type -eq 'security' -and $_.id -in $Changed })
+    $security = @($Items | Where-Object { $_.type -in 'security','right' -and $_.id -in $Changed })
     $complete = Get-CompleteSecurity $effective.Security $security
     Get-SecurityTemplate $security $complete | Out-Null
+    $rights = Get-ResolvedRight $security $effective.Security
     $intervals = @{LockoutDuration=$complete.LockoutDuration; ResetLockoutCount=$complete.ResetLockoutCount}
     ConvertTo-Json -InputObject @($Items) -Depth 5 | Set-Content -LiteralPath "$Path/definition.json" -Encoding UTF8
-    [pscustomobject]@{Identity=(Get-MachineIdentity); Files=$files; Raw=$raw; Intervals=$intervals; Changed=@($Changed)} |
-        Export-Clixml -LiteralPath "$Path/state.xml" -Depth 8 -NoClobber
+    [pscustomobject]@{
+        Identity=(Get-MachineIdentity); Files=$files; Raw=$raw; Intervals=$intervals; Rights=$rights; Changed=@($Changed)
+    } | Export-Clixml -LiteralPath "$Path/state.xml" -Depth 8 -NoClobber
 }
 
 function Test-RawEquality {
     param($Left, $Right)
     if (!$Left.Exists -or !$Right.Exists) { return $Left.Exists -eq $Right.Exists }
-    $Left.Kind -eq $Right.Kind -and
-        (ConvertTo-Json -InputObject $Left.Value -Compress) -ceq (ConvertTo-Json -InputObject $Right.Value -Compress)
+    if ((Test-EmptyMultiString $Left) -and (Test-EmptyMultiString $Right)) { return $true }
+    # -ceq ignores zero-width characters and equates composed with decomposed text.
+    $Left.Kind -eq $Right.Kind -and [string]::Equals(
+        (ConvertTo-Json -InputObject $Left.Value -Compress),
+        (ConvertTo-Json -InputObject $Right.Value -Compress), [StringComparison]::Ordinal)
 }
 
 function Get-LocalFileState {
