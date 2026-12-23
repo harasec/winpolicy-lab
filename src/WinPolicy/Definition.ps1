@@ -51,8 +51,6 @@ function Assert-Acceptance {
         foreach ($field in $fields) {
             if ($field -notin 'min','max' -or !(Test-Integer $rule.$field)) { throw $errorText }
         }
-        # Zero often disables a System Access setting, so make the author decide about it.
-        if ($Item.section -eq 'System Access' -and 'min' -notin $fields) { throw "$errorText. Add min." }
     } elseif ($fields.Count -ne 1) { throw $errorText }
     elseif ('oneOf' -in $fields) {
         if ($rule.oneOf -isnot [array]) { throw $errorText }
@@ -60,9 +58,6 @@ function Assert-Acceptance {
     } elseif ('include' -in $fields) {
         if ($Item.type -notin 'audit','right' -or $rule.include -isnot [bool] -or !$rule.include) {
             throw $errorText
-        }
-        if (($Item.type -eq 'audit' -and $Item.value -eq 0) -or ($Item.type -eq 'right' -and !$Item.value.Count)) {
-            throw "$errorText. An empty target is always included."
         }
     } elseif ('not' -in $fields) {
         if ($Item.value -isnot [string] -or $rule.not -isnot [array]) { throw $errorText }
@@ -77,8 +72,6 @@ function Assert-Acceptance {
 function Test-RegistryKey {
     param($Key)
     if ($Key -isnot [string] -or $Key -match '\A;|[\x00-\x1f]') { return $false }
-    # Keys are relative to the hive. A repeated hive name would address a key that never exists.
-    if ($Key -match '\A(HK(LM|CU|U|CR|CC)|HKEY_[^\\]*|MACHINE):?(\\|\z)') { return $false }
     # LGPO text treats a leading semicolon as a comment and trims whitespace.
     foreach ($part in $Key.Split('\')) {
         if (!$part.Length -or $part -ne $part.Trim() -or $part -in '.','..') { return $false }
@@ -115,7 +108,7 @@ function Assert-PolicyItem {
         }
     } else {
         $allowed += 'name'
-        if ($Item.name -isnot [string] -or !$Item.name.Length -or $Item.name -match '[\r\n\x00]|\A(\*\*|;|\s|\(default\)\z)|\s\z') {
+        if ($Item.name -isnot [string] -or !$Item.name.Length -or $Item.name -match '[\r\n\x00]|\A\*\*') {
             throw "Invalid name for $id"
         }
         if ($Item.type -eq 'right' -and $Item.name -notin $script:knownRights) { throw "Unknown right for $id" }
@@ -158,8 +151,34 @@ function Assert-PolicyItem {
     if ('accept' -in $fields) { Assert-Acceptance $Item }
 }
 
+function Assert-PolicyIntent {
+    param($Item)
+    # These are well formed, but would pass or change something other than what the author meant.
+    # Restore skips them so that a newer check never blocks an older backup.
+    $id = $Item.id
+    if ($Item.key -match '(\A|\\|:)HKEY_[^\\:]*|\AHK(LM|CU|U|CR|CC)(:|\\|\z)|\AMACHINE:?(\\|\z)') {
+        throw "Invalid registry key for $id. Omit the hive name."
+    }
+    if ($Item.type -ne 'audit' -and $Item.name -match '\A(;|\s|\(default\)\z)|\s\z') { throw "Invalid name for $id" }
+    if ($Item.section -eq 'Registry Values' -and $Item.kind -eq 'MULTI_SZ' -and @($Item.value -match ',').Count) {
+        throw "Invalid list element for $id. A security template splits it at the comma."
+    }
+    $rule = $Item.accept
+    if ($null -eq $rule) { return }
+    $fields = @($rule.PSObject.Properties.Name)
+    # Zero and -1 often mean "off" or "never", so make the author decide about them.
+    if (('min' -in $fields -and $rule.min -lt 0) -or
+        ($Item.section -eq 'System Access' -and 'max' -in $fields -and 'min' -notin $fields)) {
+        throw "Invalid accept for $id. Set min to zero or more."
+    }
+    $empty = ($Item.type -eq 'audit' -and $Item.value -eq 0) -or ($Item.type -eq 'right' -and !$Item.value.Count)
+    if (($rule.include -and $empty) -or ('not' -in $fields -and !$rule.not.Count)) {
+        throw "Invalid accept for $id. Every value would pass."
+    }
+}
+
 function Read-ProfileDefinition {
-    param([string]$Path, [string[]]$RequestedProfile)
+    param([string]$Path, [string[]]$RequestedProfile, [switch]$Saved)
     $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
     if ($json -notmatch '^\s*\[') { throw 'Expected a JSON array of policies.' }
     $container = ConvertFrom-Json -InputObject ('{"items":' + $json + '}') -ErrorAction Stop
@@ -176,6 +195,7 @@ function Read-ProfileDefinition {
         if ($ids.ContainsKey($id)) { throw "Duplicate policy id: $id" }
         $ids[$id] = $true
         Assert-PolicyItem $item
+        if (!$Saved) { Assert-PolicyIntent $item }
         foreach ($label in $item.profiles) { $profiles[$label] = $true }
     }
     $labels = @()
@@ -210,8 +230,8 @@ function Assert-UniqueTarget {
 }
 
 function Read-Definition {
-    param([string]$Path, [string[]]$Profile)
-    $items = @(Read-ProfileDefinition $Path $Profile)
+    param([string]$Path, [string[]]$Profile, [switch]$Saved)
+    $items = @(Read-ProfileDefinition $Path $Profile -Saved:$Saved)
     Assert-UniqueTarget $items $Profile
     $items
 }

@@ -75,10 +75,17 @@ function Read-Security {
     $values
 }
 
+function Format-InfElement {
+    param([string]$Text)
+    # Outside quotes, a semicolon starts a comment and an outer space or a final backslash is lost.
+    if ($Text -match '[,;"]|\A\s|[\s\\]\z') { return '"' + $Text.Replace('"','""') + '"' }
+    $Text
+}
+
 function ConvertTo-InfValue {
     param($Item)
     if ($Item.templateKind -eq 'MULTI_SZ' -or $Item.kind -eq 'MULTI_SZ') {
-        $parts = foreach ($part in $Item.value) { $part.Replace(',', '","') }
+        $parts = foreach ($part in $Item.value) { Format-InfElement $part }
         return '7,' + ($parts -join ',')
     }
     if ($Item.kind -eq 'DWORD') { return "4,$($Item.value)" }

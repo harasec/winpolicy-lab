@@ -18,6 +18,10 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             }
             if ($failure) { throw $failure }
         }
+        function Invoke-ForEvery($Values, $Body) {
+            $failures = @(foreach ($value in $Values) { try { & $Body $value | Out-Null } catch { "${value}: $_" } })
+            if ($failures.Count) { throw ($failures -join "`n") }
+        }
         function Assert-Lines([string[]]$Expected, [string[]]$Actual) {
             $diff = @(Compare-Object (@('start') + $Expected) (@('start') + $Actual) -CaseSensitive)
             if ($diff.Count) {
@@ -148,25 +152,26 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         # Windows stores a blank message as a lone terminator, which must not count as set.
         ($initial | Where-Object Id -eq message).Status | Should -Be 'NonCompliant'
         $items = @(& $module { param($Path) Read-Definition $Path } $fixture)
-        $seeded = @{obsolete='old'; message='Original notice'}
+        $seeded = @{
+            obsolete = @{Exists=$true;Kind='String';Value='old'}
+            message = @{Exists=$true;Kind='String';Value='Original notice'}
+            labels = @{Exists=$true;Kind='MultiString';Value=@('Old one','Old two')}
+        }
         $original = @{}
         foreach ($id in $seeded.Keys) {
             $original[$id] = & $module { param($Item) Read-RawValue $Item } ($items | Where-Object id -eq $id)
         }
-        $denied = @(($initial | Where-Object Id -eq 'deny-interactive').Actual)
         Invoke-WithCleanup {
             # Seed a live value so DELETE must run even on a clean machine, and a message without the
             # extra terminator that the security template adds.
             foreach ($id in $seeded.Keys) {
-                & $module {
-                    param($Item,$Text)
-                    Write-RawValue $Item @{Exists=$true;Kind='String';Value=$Text}
-                } ($items | Where-Object id -eq $id) $seeded[$id]
+                & $module { param($Item,$Raw) Write-RawValue $Item $Raw } ($items | Where-Object id -eq $id) $seeded[$id]
             }
             # The export lists the guest by name, and the same run renames that account.
-            Invoke-SeedRight 'SeDenyInteractiveLogonRight = Guest'
+            Invoke-SeedRight 'SeDenyInteractiveLogonRight = Guest','SeDenyBatchLogonRight = *S-1-5-32-546,*S-1-5-32-551'
             $before = @(Get-Observation 'before' $fixture)
             ($before -match '^right SeDenyInteractiveLogonRight S-1-5-21-[0-9-]+-501$') | Should -Not -BeNullOrEmpty
+            @($before -match '^right SeDenyBatchLogonRight ').Count | Should -Be 2
             Assert-RoundTrip $before $fixture {
                 Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 16
                 Assert-Applied @(Test-LocalPolicy $fixture) 16
@@ -179,13 +184,23 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                 ($updated -match ' \*\*DEL\.OBSOLETE delete$') | Should -Not -BeNullOrEmpty
             }
         } {
-            foreach ($id in $seeded.Keys) {
-                & $module { param($Item,$Raw) Write-RawValue $Item $Raw } ($items | Where-Object id -eq $id) $original[$id]
+            Invoke-WithCleanup {
+                Invoke-ForEvery $seeded.Keys {
+                    param($Id)
+                    & $module { param($Item,$Raw) Write-RawValue $Item $Raw } ($items | Where-Object id -eq $Id) $original[$Id]
+                }
+            } {
+                Invoke-SeedRight @(foreach ($row in $initial | Where-Object Id -in 'deny-interactive','deny-batch') {
+                    & $module { param($Item,$Members) Format-RightAssignment $Item.name $Members } `
+                        ($items | Where-Object id -eq $row.Id) $row.Actual
+                })
             }
-            Invoke-SeedRight (& $module {
-                param($Members)
-                Format-RightAssignment 'SeDenyInteractiveLogonRight' $Members
-            } $denied)
+            # The seeds must be gone, or a later run would start from a different state.
+            $final = @(Test-LocalPolicy $fixture)
+            foreach ($row in $initial) {
+                $last = $final | Where-Object Id -eq $row.Id
+                "$($row.Id) $($last.Actual -join '|')" | Should -BeExactly "$($row.Id) $($row.Actual -join '|')"
+            }
         }
         Remove-Item -LiteralPath $run -Recurse -Force
     }
@@ -197,7 +212,11 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         ConvertTo-Json -InputObject @($item) | Set-Content $fixture -Encoding UTF8
         $users = [Microsoft.Win32.Registry]::Users
         $sids = @($users.GetSubKeyNames() -match '\AS-1-(5-21|12-1)(-[0-9]+)+\z')
-        $sids.Count | Should -BeGreaterThan 0
+        if (!$sids.Count) {
+            # Nobody is signed in, for example when the tests run as SYSTEM.
+            (Test-LocalPolicy $fixture -Effective).Status | Should -Be 'NotEvaluated'
+            return
+        }
         foreach ($sid in $sids) {
             $existing = $users.OpenSubKey("$sid\$path")
             if ($existing) { $existing.Dispose(); throw "Unexpected key in $sid." }
@@ -215,7 +234,7 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             Write-UserFlag $sids[-1] 0
             (Test-LocalPolicy $fixture -Effective).Status | Should -Be 'NonCompliant'
         } {
-            foreach ($sid in $sids) { $users.DeleteSubKeyTree("$sid\$path", $false) }
+            Invoke-ForEvery $sids { param($Sid) $users.DeleteSubKeyTree("$Sid\$path", $false) }
         }
     }
 

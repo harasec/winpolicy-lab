@@ -64,7 +64,7 @@ function Read-PolicyBackup {
 
 function Get-RestorePlan {
     param($Backup, $Exe, $Temp, [switch]$Force)
-    $items = @(Read-Definition "$Backup/definition.json")
+    $items = @(Read-Definition "$Backup/definition.json" -Saved)
     if ($items.scope -contains 'user') { throw 'Cannot restore user policies.' }
     $state = Import-Clixml -LiteralPath "$Backup/state.xml"
     $identity = Get-MachineIdentity

@@ -22,7 +22,7 @@
   },
   {
     "id": "labels", "description": "Sample labels", "type": "security", "section": "Registry Values",
-    "key": "Software\\WinPolicyLab", "name": "Labels", "kind": "MULTI_SZ", "value": ["Blue", "Green"]
+    "key": "Software\\WinPolicyLab", "name": "Labels", "kind": "MULTI_SZ", "value": ["Blue; dark", "Green"]
   },
   {
     "id": "message", "description": "Sample message", "type": "security", "section": "Registry Values",

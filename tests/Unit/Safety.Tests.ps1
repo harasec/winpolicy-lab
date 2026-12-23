@@ -44,6 +44,7 @@ InModuleScope WinPolicy {
             $script:sim.rights.SeBatchLogonRight = 'Removed,*S-1-5-32-551'
             { Set-LocalPolicy $script:def @options } | Should -Throw '*Removed*SeBatchLogonRight*'
             $script:sim.calls.Count | Should -Be 0
+            Test-Path $script:backup | Should -BeFalse
         }
         It 'rejects a backup without the saved assignment of a right' {
             Write-FixtureDefinition (New-Right 'r' 'SeBatchLogonRight' 'S-1-5-32-544')
@@ -65,27 +66,33 @@ InModuleScope WinPolicy {
                 $script:sim.age = $case[0]
                 (Test-LocalPolicy $script:def).Status | Should -Be $case[1]
             }
-            $item.accept = @{max=365}
-            Write-FixtureDefinition $item
-            { Read-Definition $script:def } | Should -Throw '*min*'
+            foreach ($rule in @{max=365},@{min=-1;max=365}) {
+                $item.accept = $rule
+                Write-FixtureDefinition $item
+                { Read-Definition $script:def } | Should -Throw '*min*'
+            }
         }
-        It 'rejects an include rule that nothing could fail' {
+        It 'rejects accept rules that nothing could fail' {
             $audit = @{id='a';description='a';type='audit';guid='{0CCE922B-69AE-11D9-BED3-505054503030}';value=0;accept=@{include=$true}}
-            foreach ($item in $audit,(New-Right 'r' 'SeTcbPrivilege' @() @{include=$true})) {
+            $text = @{id='t';description='t';type='registry';key='K';name='V';kind='SZ';value='x';accept=@{not=@()}}
+            foreach ($item in $audit,(New-Right 'r' 'SeTcbPrivilege' @() @{include=$true}),$text) {
                 Write-FixtureDefinition $item
                 { Read-Definition $script:def } | Should -Throw '*accept*'
             }
         }
         It 'rejects keys that repeat the hive and names that LGPO would alter' {
             $item = @{id='v';description='v';type='registry';key='Software\K';name='V';absent=$true}
-            foreach ($hive in 'HKLM','hklm:','HKCU','HKU','HKCR','HKCC','HKEY_LOCAL_MACHINE','HKEY_USERS:','MACHINE') {
-                $item.key = "$hive\Software\K"
+            foreach ($prefix in 'HKLM\','hklm:\','HKLM:','HKLM::\','HKCU\','HKU\','HKCR\','HKCC\','HKEY_LOCAL_MACHINE\',
+                'HKEY_USERS:\','Computer\HKEY_LOCAL_MACHINE\','Registry::HKEY_LOCAL_MACHINE\','MACHINE\') {
+                $item.key = "${prefix}Software\K"
                 Write-FixtureDefinition $item
                 { Read-Definition $script:def } | Should -Throw '*key*'
             }
-            $item.key = 'Software\HKLM'
-            Write-FixtureDefinition $item
-            (Read-Definition $script:def).key | Should -Be 'Software\HKLM'
+            foreach ($key in 'Software\HKLM','Software\Machine','HKLMTools\K') {
+                $item.key = $key
+                Write-FixtureDefinition $item
+                (Read-Definition $script:def).key | Should -Be $key
+            }
             foreach ($name in ' V','V ',"V`t",';V','(Default)','(default)') {
                 $item.name = $name
                 Write-FixtureDefinition $item
@@ -105,6 +112,8 @@ InModuleScope WinPolicy {
                 @('SeInteractiveLogonRight','S-1-5-32-554'), @('SeNetworkLogonRight','S-1-5-11')
                 @('SeDenyInteractiveLogonRight','S-1-1-0'), @('SeDenyNetworkLogonRight','S-1-5-11')
                 @('SeDenyRemoteInteractiveLogonRight','S-1-5-32-544'), @('SeDenyInteractiveLogonRight','S-1-5-32-545')
+                @('SeRemoteInteractiveLogonRight','S-1-5-32-555'), @('SeDenyInteractiveLogonRight','S-1-5-113')
+                @('SeDenyInteractiveLogonRight','S-1-5-114'), @('SeNetworkLogonRight','S-1-1-0')
             )
             foreach ($case in $cases) {
                 Write-FixtureDefinition (New-Right 'r' $case[0] $case[1])
@@ -114,6 +123,13 @@ InModuleScope WinPolicy {
             }
             Test-Path $script:backup | Should -BeFalse
             $script:sim.calls.Count | Should -Be 0
+        }
+        It 'warns when remote logon is denied to local accounts' {
+            foreach ($name in 'SeDenyNetworkLogonRight','SeDenyRemoteInteractiveLogonRight') {
+                Write-FixtureDefinition (New-Right 'r' $name 'S-1-5-114')
+                Set-LocalPolicy $script:def @options -WhatIf -WarningVariable warned -WarningAction SilentlyContinue
+                "$warned" | Should -Match "$name.*local administrators"
+            }
         }
         It 'checks the merged assignment of an include rule for lockout' {
             Write-FixtureDefinition (New-Right 'r' 'SeInteractiveLogonRight' 'S-1-5-32-551' @{include=$true})
@@ -141,12 +157,46 @@ InModuleScope WinPolicy {
             Mock Read-RegistryPol { [pscustomobject]@{Key='K';Name='V';Type=1;Size=0;Data=[byte[]]@()} }
             { Test-LocalPolicy $script:def } | Should -Throw '*bad*K*'
         }
-        It 'does not accept a value written under another key' {
-            Write-FixtureDefinition @{id='v';description='v';type='registry';key='K';name='V';kind='DWORD';value=1}
-            Mock ConvertTo-LgpoAction { 'DWORD:1' }
+        It 'still restores a backup whose definition newer checks would reject' {
+            Write-FixtureDefinition @{id='v';description='v';type='registry';key='Software\K';name='V';kind='DWORD';value=1}
             Set-LocalPolicy $script:def @options | Out-Null
-            Write-FixtureDefinition @{id='v';description='v';type='registry';key='Other';name='V';kind='DWORD';value=1}
-            (Test-LocalPolicy $script:def -Effective).Status | Should -Be 'NonCompliant'
+            $path = "$script:backup/definition.json"
+            $item = Read-Definition $path
+            $item | Add-Member NoteProperty accept ([pscustomobject]@{min=-1})
+            ConvertTo-Json -InputObject @($item) -Depth 5 | Set-Content $path -Encoding UTF8
+            { Read-Definition $path } | Should -Throw '*min*'
+            Restore-LocalPolicy @options
+            (Read-RawValue $item).Exists | Should -BeFalse
+            $item.key = 'HKLM\Software\K'
+            $item.name = ' V'
+            ConvertTo-Json -InputObject @($item) -Depth 5 | Set-Content $path -Encoding UTF8
+            (Read-Definition $path -Saved).key | Should -Be $item.key
+        }
+        It 'detects invisible differences in a restored account name' {
+            Write-FixtureDefinition @{id='g';description='g';type='security';section='System Access';name='NewGuestName';value='Visitor'}
+            Set-LocalPolicy $script:def @options | Out-Null
+            Mock Invoke-Native { $script:sim.guest = "Gu$([char]0x200b)est" } -ParameterFilter { $Arguments[0] -eq '/s' }
+            { Restore-LocalPolicy @options } | Should -Throw '*NewGuestName*'
+        }
+        It 'quotes template text that would otherwise be cut or trimmed' {
+            $cases = @(
+                @('plain text','7,plain text'), @('C:\x','7,C:\x'), @('','7,'), @('a;b','7,"a;b"'), @('a, b','7,"a, b"')
+                @('say "x"','7,"say ""x"""'), @(' a','7," a"'), @('a ','7,"a "'), @('end\','7,"end\"')
+            )
+            foreach ($case in $cases) {
+                $item = [pscustomobject]@{id='m';kind='SZ';templateKind='MULTI_SZ';value=$case[0]}
+                ConvertTo-InfValue $item | Should -BeExactly $case[1]
+            }
+            ConvertTo-InfValue ([pscustomobject]@{kind='MULTI_SZ';value=@('a;b','c')}) | Should -BeExactly '7,"a;b",c'
+        }
+        It 'rejects a comma in a template list but not in a registry list' {
+            $item = @{id='m';description='m';type='security';section='Registry Values';key='K';name='L';kind='MULTI_SZ';value=@('x','a,b')}
+            Write-FixtureDefinition $item
+            { Read-Definition $script:def } | Should -Throw '*comma*'
+            $item.type = 'registry'
+            $item.Remove('section')
+            Write-FixtureDefinition $item
+            (Read-Definition $script:def).value -join '/' | Should -Be 'x/a,b'
         }
     }
 }

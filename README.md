@@ -144,21 +144,22 @@ Backup-LocalPolicy -DefinitionPath $definition -Path .\backups\manual
 | SZ、EXPAND_SZ | 改行と NUL を含まない文字列。環境変数を展開せず、大文字小文字を区別。読み取った値の末尾の NUL は取り除いて比較 |
 | MULTI_SZ | 文字列の配列。空配列可。空要素、改行、NUL は不可。順序と大文字小文字を無視して集合で比較。読み取り時の `[]` と `[""]` はどちらも空として扱う |
 
-Registry Values の LegalNoticeText のように保存型が SZ で INF の型が 7 の場合だけ、`"kind": "SZ", "templateKind": "MULTI_SZ"` とします。Windows はこの値の末尾に NUL を 1 つ余分に保存し、未設定でも NUL だけの文字列になります（2026-12-23 に `windows-2022` で確認）。
+Registry Values の LegalNoticeText のように保存型が SZ で INF の型が 7 の場合だけ、`"kind": "SZ", "templateKind": "MULTI_SZ"` とします。Windows はこの値の末尾に NUL を 1 つ余分に保存し、未設定でも NUL だけの文字列になります。INF では、引用符の外のセミコロンはコメントの始まりになり、前後の空白と末尾の `\` も失われるため、該当する値は全体を引用符で囲んで書き出します。Registry Values の MULTI_SZ は、引用符で囲んでもカンマで分割されるため、カンマを含む要素を指定できません（いずれも 2026-12-23 に `windows-2022` で確認）。
 
 `accept` を省くと value と一致すれば合格です。指定する場合は次の 1 種類だけを使い、value 自身が合格するようにします。適用は差分のある項目に対して行い、include 以外では value を書きます。
 
-- 整数の `{"min": 1, "max": 5}` は両端を含む範囲です。片側だけでも指定できますが、System Access では `min` が必須です。0 が「無効」を表す項目があるためです。負の値（secedit が無期限を表す -1 など）は常に不合格です。
+- 整数の `{"min": 1, "max": 5}` は両端を含む範囲です。`min` は 0 以上です。片側だけでも指定できますが、System Access で `max` を使うときは `min` も必須です。0 が「無効」、-1 が「無期限」を表す項目があり、上限だけではどちらも合格になるためです。
 - `{"oneOf": [1, 3]}` は value と同じ型の候補のどれかに一致すれば合格です。配列型の候補は配列の配列にします。
-- `{"include": true}` は audit で指定ビットをすべて含む場合、right で指定 SID をすべて含む場合に合格です。何でも合格になるため、audit の 0 と right の `[]` には使えません。適用時には現在のビットや割り当てを残して不足分を加えます。
+- `{"include": true}` は audit で指定ビットをすべて含む場合、right で指定 SID をすべて含む場合に合格です。何でも合格になるため、audit の 0 と right の `[]` には使えません。`not` の空の配列も同じ理由でエラーです。適用時には現在のビットや割り当てを残して不足分を加えます。
 - 文字列の `{"not": ["Default"]}` は値が存在し、どの候補とも大文字小文字を無視して一致しなければ合格です。
 
 `absent: true` は実効値がなく、通常の Test ではさらに registry.pol の最後に効くレコードが削除命令か、該当レコードがなければ合格です。適用時の `DELETE` はその後の更新でも値を削除します。追加した定義は Test と Apply -WhatIf で確認してください。
 
-管理者がログオンできなくなる権利は、Apply が何も変える前にエラーで停止します（`-WhatIf` でも同じです）。対象は次の 2 つです。Test と Restore は停止しません。
+管理者がログオンできなくなる権利は、Apply が何も変える前にエラーで停止します（`-WhatIf` でも同じです）。対象は次の 3 つです。Test と Restore は停止しません。
 
-- `SeInteractiveLogonRight` か `SeNetworkLogonRight` の割り当てに Administrators（`S-1-5-32-544`）がない。
+- `SeInteractiveLogonRight`、`SeNetworkLogonRight`、`SeRemoteInteractiveLogonRight` の割り当てに Administrators（`S-1-5-32-544`）がない。Everyone など、管理者を含むグループだけの指定も停止します。
 - `SeDenyInteractiveLogonRight`、`SeDenyNetworkLogonRight`、`SeDenyRemoteInteractiveLogonRight` の割り当てに Administrators、Everyone、Authenticated Users、Users のどれかがある。
+- `SeDenyInteractiveLogonRight` の割り当てにローカルアカウント（`S-1-5-113`、`S-1-5-114`）がある。ネットワークとリモートデスクトップの拒否では、停止せずに警告します。
 
 この検査は代表的な誤りを防ぐもので、すべての締め出しは検出できません。たとえば、個別の管理者アカウントやその所属グループの拒否は対象外です。
 

@@ -75,6 +75,9 @@ function Restore-LocalPolicy {
         }
         & $entry -Action Restore -BackupPath save -Profile A 2>$null
         $LASTEXITCODE | Should -Be 1
+        $message = & $entry -Action Apply -BackupPath save -Profile 1.10,2 2>&1
+        $LASTEXITCODE | Should -Be 1
+        "$message" | Should -Match 'quot'
     }
     It 'preserves quoted selectors, splits File arguments and uses the status for exceptions' {
         $program = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName

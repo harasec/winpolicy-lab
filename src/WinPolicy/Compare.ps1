@@ -41,8 +41,6 @@ function Test-Acceptance {
         }
         return $true
     }
-    # secedit exports "never" as -1, which would satisfy any upper bound.
-    if ($Actual -lt 0) { return $false }
     ($null -eq $rule.min -or $Actual -ge $rule.min) -and ($null -eq $rule.max -or $Actual -le $rule.max)
 }
 

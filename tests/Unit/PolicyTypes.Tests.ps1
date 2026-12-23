@@ -165,16 +165,16 @@ InModuleScope WinPolicy {
             Write-FixtureDefinition @(
                 ($base+@{id='a';name='A';kind='SZ';value='hi'})
                 ($base+@{id='b';name='B';kind='EXPAND_SZ';value='%TEMP%'})
-                ($base+@{id='c';name='C';kind='MULTI_SZ';value=@('a,b','c')})
+                ($base+@{id='c';name='C';kind='MULTI_SZ';value=@('a;b','c')})
                 ($base+@{id='d';name='D';kind='MULTI_SZ';value=@()})
                 ($base+@{id='e';name='E';kind='SZ';templateKind='MULTI_SZ';value='Hi, there'})
             )
             $inf=@(Get-SecurityTemplate @(Read-Definition $script:def))
             $inf | Should -Contain 'MACHINE\K\A=1,"hi"'
             $inf | Should -Contain 'MACHINE\K\B=2,"%TEMP%"'
-            $inf | Should -Contain 'MACHINE\K\C=7,a","b,c'
+            $inf | Should -Contain 'MACHINE\K\C=7,"a;b",c'
             $inf | Should -Contain 'MACHINE\K\D=7,'
-            $inf | Should -Contain 'MACHINE\K\E=7,Hi"," there'
+            $inf | Should -Contain 'MACHINE\K\E=7,"Hi, there"'
         }
         It 'resolves accounts, retains unknown names and treats missing rights as empty' {
             Mock Resolve-AccountSid { if ($Name -eq 'Local') { 'S-1-1-0' } else { throw 'unknown' } }
