@@ -1,7 +1,6 @@
 # Group Policy runs the handlers that a GPO lists. Each pairs with the editor for its settings.
-$script:registryExtension = '{35378EAC-683F-11D2-A89A-00C04FBBCFA2}'
-$script:securityExtension = '{827D319E-6EAC-11D2-A4EA-00C04F79F83A}'
-$script:auditExtension = '{F3CCC681-B74C-4060-9F26-CD84525DCA2A}'
+$script:registryExtension, $script:securityExtension, $script:auditExtension = $script:builtInExtensions
+$script:gpoSource = '\\dc01.contoso.test\sysvol\contoso.test\Policies'
 $script:templateEditors = @{
     Machine = '{D02B1F72-3407-48AE-BA88-E8213C6761F1}'
     User = '{D02B1F73-3407-48AE-BA88-E8213C6761F1}'
@@ -78,15 +77,17 @@ function Get-GpoExtension {
             $editors[$script:auditExtension] = '{0F3F3735-573D-9804-99E4-AB2A69BA5FD4}'
         } else { $editors[$script:securityExtension] = '{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}' }
     }
+    if (!$editors.Count) { return "<${Side}ExtensionGuids/>" }
     # Group Policy expects the list in ascending order.
-    -join ($editors.Keys | Sort-Object | ForEach-Object { "[$_$($editors[$_])]" })
+    $list = -join ($editors.Keys | Sort-Object | ForEach-Object { "[$_$($editors[$_])]" })
+    "<${Side}ExtensionGuids><![CDATA[$list]]></${Side}ExtensionGuids>"
 }
 
 function Format-GpoObject {
     param($Kind, $Side, $Path, $GpoId, $Attribute)
     $root = @{Machine='MACH'; User='USER'}[$Side]
     '<FSObject{0} bkp:Path="%GPO_{1}_FSPATH%\{2}" bkp:SourceExpandedPath="{3}\{4}\{2}"{5} bkp:Location="DomainSysvol\GPO\{4}\{2}"/>' -f
-        $Kind,$root,$Path,"\\dc01.contoso.test\sysvol\contoso.test\Policies\$GpoId",$Side,$Attribute
+        $Kind,$root,$Path,"$script:gpoSource\$GpoId",$Side,$Attribute
 }
 
 function Get-GpoDescription {
@@ -94,6 +95,7 @@ function Get-GpoDescription {
     $registry = @(
         if ($Computer.type -contains 'registry') { Format-GpoObject File Machine $script:gpoFiles.Pol $GpoId }
         if ($User.Count) { Format-GpoObject File User $script:gpoFiles.Pol $GpoId }
+        "<FSObjectFile bkp:Path=`"%GPO_FSPATH%\Adm\*.*`" bkp:SourceExpandedPath=`"$script:gpoSource\$GpoId\Adm\*.*`"/>"
     )
     $other = @()
     $security = ''
@@ -115,7 +117,7 @@ function Get-GpoDescription {
     @"
 <?xml version="1.0" encoding="utf-8"?>
 <GroupPolicyBackupScheme bkp:version="2.0" bkp:type="GroupPolicyBackupTemplate" xmlns:bkp="http://www.microsoft.com/GroupPolicy/GPOOperations" xmlns="http://www.microsoft.com/GroupPolicy/GPOOperations">
-<GroupPolicyObject><SecurityGroups/><FilePaths/><GroupPolicyCoreSettings><ID><![CDATA[$GpoId]]></ID><Domain><![CDATA[contoso.test]]></Domain><SecurityDescriptor>$script:gpoDescriptor</SecurityDescriptor><DisplayName><![CDATA[$Name]]></DisplayName><Options><![CDATA[0]]></Options><UserVersionNumber><![CDATA[65537]]></UserVersionNumber><MachineVersionNumber><![CDATA[65537]]></MachineVersionNumber><MachineExtensionGuids><![CDATA[$(Get-GpoExtension $Computer Machine)]]></MachineExtensionGuids><UserExtensionGuids><![CDATA[$(Get-GpoExtension $User User)]]></UserExtensionGuids><WMIFilter/></GroupPolicyCoreSettings>
+<GroupPolicyObject><SecurityGroups/><FilePaths/><GroupPolicyCoreSettings><ID><![CDATA[$GpoId]]></ID><Domain><![CDATA[contoso.test]]></Domain><SecurityDescriptor>$script:gpoDescriptor</SecurityDescriptor><DisplayName><![CDATA[$Name]]></DisplayName><Options><![CDATA[0]]></Options><UserVersionNumber><![CDATA[65537]]></UserVersionNumber><MachineVersionNumber><![CDATA[65537]]></MachineVersionNumber>$(Get-GpoExtension $Computer Machine)$(Get-GpoExtension $User User)<WMIFilter/></GroupPolicyCoreSettings>
 <GroupPolicyExtension bkp:ID="$script:registryExtension" bkp:DescName="Registry">
 $($registry -join "`r`n")
 </GroupPolicyExtension>

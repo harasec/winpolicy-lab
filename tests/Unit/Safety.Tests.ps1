@@ -99,6 +99,26 @@ InModuleScope WinPolicy {
                 { Read-Definition $script:def } | Should -Throw '*name*'
             }
         }
+        It 'rejects account settings and audit subcategories that Windows does not have' {
+            $path = Join-Path $TestDrive 'unknown.json'
+            $account = @{id='item';description='test';type='security';section='System Access'}
+            foreach ($case in @{name='MinimumPasswordLenght';value=14}, @{name='MaximumPasswordAge';value='sixty'},
+                @{name='NewGuestName';value=1}) {
+                ConvertTo-Json -InputObject @($account + $case) | Set-Content $path -Encoding UTF8
+                { Read-Definition $path } | Should -Throw '*System Access*item*'
+                { Read-Definition $path -Saved } | Should -Not -Throw
+            }
+            foreach ($code in '0000','920F','924C','9310') {
+                $item = @{id='item';description='test';type='audit';value=1;guid="{0CCE$code-69AE-11D9-BED3-505054503030}"}
+                ConvertTo-Json -InputObject @($item) | Set-Content $path -Encoding UTF8
+                { Read-Definition $path } | Should -Throw '*subcategory*item*'
+            }
+            foreach ($code in '9210','924B') {
+                $item.guid = "{0cce$code-69ae-11d9-bed3-505054503030}"
+                ConvertTo-Json -InputObject @($item) | Set-Content $path -Encoding UTF8
+                { Read-Definition $path } | Should -Not -Throw
+            }
+        }
         It 'rejects numeric profile names instead of selecting another profile' {
             $base = @{description='d';type='registry';key='K';kind='DWORD';value=1}
             Write-FixtureDefinition @(($base+@{id='a';name='A';profiles=@('1.1')}),($base+@{id='b';name='B';profiles=@('1.10')}))

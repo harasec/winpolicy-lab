@@ -134,7 +134,7 @@ Import-GPO -BackupId $gpo.Id -Path $gpo.Path -TargetName $gpo.Name -CreateIfNeed
 ローカルポリシーへの適用とは、次の点が違います。
 
 - 今の値が分からないので、`accept` の `include` を指定した項目も `value` だけを書きます。**ユーザー権利では、今の割り当てが `value` で置き換わります。** 残したいアカウントは `value` に加えてください。
-- 管理者を締め出す権利の検査は、Apply と同じように行います。
+- 管理者を締め出す権利の検査は、`value` だけを見て行います。Administrators が必要な権利では、`include` を使う場合も `value` に書いてください。
 - GPO を外しても、すべてが元に戻るわけではありません。ユーザー権利などのセキュリティ設定は、サーバーに残ることがあります。配る前に、対象のサーバーで `Backup-LocalPolicy` を実行してください。
 
 Windows には、専用の処理（クライアント側拡張）を GPO に登録しないと働かない設定があります。ADMX の `<policy>` に `clientExtension` 属性があれば、その GUID を定義の `clientExtension` に書いてください。registry の項目だけに使え、Export だけが読みます。
@@ -167,8 +167,8 @@ Windows には、専用の処理（クライアント側拡張）を GPO に登�
 | type | 指定内容 |
 |---|---|
 | registry | `scope` は既定の `computer`（HKLM）か `user`（各ユーザーのハイブ）。`key` は相対パスで、波括弧付き GUID、日本語や記号を含むキーも指定可能。空の区間、前後に空白のある区間、`.`、`..`、制御文字、パス先頭のセミコロンと、`HKLM\` などのハイブ名で始まるパスは不可。`name` は値名。GUID や `\\*\NETLOGON` も指定可能。空の名前、改行、NUL、先頭の `**` と `;`、前後の空白、`(Default)` は不可。`absent: true` は値がないことを求め、kind、value、accept は併記不可 |
-| security | `section` が `System Access` の場合、`name` は INF の項目名。非負整数または NewAdministratorName、NewGuestName などの文字列を指定。文字列に空文字、改行、NUL、二重引用符は不可。`Registry Values` では HKLM 相対の key、name、kind を指定。key と name に `=` や `,` は不可 |
-| audit | `guid` は波括弧付きのサブカテゴリ GUID。value は 0 が監査なし、1 が成功、2 が失敗、3 が両方 |
+| security | `section` が `System Access` の場合、`name` は Windows Server 2022 の `secedit /export` が書き出す項目名だけで、綴りの違う名前はエラー。非負整数または NewAdministratorName、NewGuestName などの文字列を指定。文字列に空文字、改行、NUL、二重引用符は不可。`Registry Values` では HKLM 相対の key、name、kind を指定。key と name に `=` や `,` は不可 |
+| audit | `guid` は波括弧付きのサブカテゴリ GUID で、Windows Server 2022 の `auditpol` にあるものだけ。value は 0 が監査なし、1 が成功、2 が失敗、3 が両方 |
 | right | `name` は SeNetworkLogonRight や SeTcbPrivilege など、`src/WinPolicy/Rights.ps1` にある権利名。value は `["S-1-5-32-546"]` など重複のない SID 文字列の配列。`[]` は誰にも与えない指定。SID の集合で比較 |
 
 `user` は registry 専用です。JSON 内で `\` は `\\` と書きます。registry と Registry Values は次の `kind` を使い、保存型も照合します。
