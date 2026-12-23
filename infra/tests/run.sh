@@ -19,7 +19,7 @@ awk '/^resource "aws_(vpc_security_group_ingress_rule|security_group_rule)"/ {ba
      END {exit bad || self != 2}' ../terraform/main.tf
 grep -Eq 'vpc_security_group_ids += concat\(\[aws_security_group.lab.id\], var.domain \? \[aws_security_group.domain.id\] : \[\]\)' ../terraform/main.tf
 # Without a forwarder the controller never comes back from its first reboot.
-awk '/Install-ADDSForest @options/ {forest=1} forest && /^Set-DnsServerForwarder -IPAddress 169.254.169.253$/ {ok=1} END {exit !ok}' \
+awk '/Install-ADDSForest @options/ {forest=1} forest && /^Set-DnsServerForwarder -IPAddress 169\.254\.169\.253/ {ok=1} END {exit !ok}' \
     ../domain/New-LabForest.ps1
 grep -Fq "'/machineou',\$unit,'/reuse'" ../domain/New-LabMember.ps1
 grep -Eq 'instance_initiated_shutdown_behavior *= "terminate"' ../terraform/main.tf
