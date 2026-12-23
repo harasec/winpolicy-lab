@@ -15,6 +15,8 @@ tmp=$(mktemp -d)
 cleanup_on_exit=false
 finish() {
     local result=$?
+    # A second Ctrl+C must not stop the removal of the servers.
+    trap '' INT TERM
     if [[ $cleanup_on_exit == true ]]; then
         echo '起動を完了できなかったため、down を実行します。' >&2
         down || echo '片付けに失敗しました。残存資源を確認してください。' >&2

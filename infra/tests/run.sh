@@ -11,11 +11,17 @@ jq -e '.Statement | length == 1 and (.[0] | .Effect == "Deny" and .Resource == "
   (.Action | sort) == ["ssm:GetParameter","ssm:GetParameterHistory","ssm:GetParameters","ssm:GetParametersByPath"]
   and (has("Condition") | not))' ../iam/winpolicy-lab-ec2-deny.json >/dev/null
 # The lab accepts traffic only from its own members, never from an address range.
-awk '/^resource "aws_security_group"/ {group=1}
+awk '/^resource "aws_(vpc_security_group_ingress_rule|security_group_rule)"/ {bad=1}
+     /^resource "aws_security_group"/ {group=1}
      group && /^    (cidr_blocks|ipv6_cidr_blocks|prefix_list_ids|security_groups) / {bad=1}
      group && /^    self +/ {self++}
      /^}/ {group=0}
      END {exit bad || self != 2}' ../terraform/main.tf
+grep -Eq 'vpc_security_group_ids += concat\(\[aws_security_group.lab.id\], var.domain \? \[aws_security_group.domain.id\] : \[\]\)' ../terraform/main.tf
+# Without a forwarder the controller never comes back from its first reboot.
+awk '/Install-ADDSForest @options/ {forest=1} forest && /^Set-DnsServerForwarder -IPAddress 169.254.169.253$/ {ok=1} END {exit !ok}' \
+    ../domain/New-LabForest.ps1
+grep -Fq "'/machineou',\$unit,'/reuse'" ../domain/New-LabMember.ps1
 grep -Eq 'instance_initiated_shutdown_behavior *= "terminate"' ../terraform/main.tf
 awk '/^try *\{/ {inside=1}
      /Register-ScheduledTask/ && inside {registered=1}
@@ -160,7 +166,7 @@ check 1 unchanged reboot
 ps='Write-Output "日本語"; $(touch sentinel); exit 17'
 check 17 failure run -- "$ps"
 [[ $(cat "$work/out") == out && $(cat "$work/err") == err && ! -e sentinel ]]
-jq -e --arg ps "$ps" '.Parameters.commands == [$ps]' "$work/request" >/dev/null
+jq -e --arg ps "$ps" '.Parameters.commands == [$ps] and .Parameters.executionTimeout == ["1200"]' "$work/request" >/dev/null
 check 1 syntax run "$ps"
 [[ ! -s $work/aws.log ]]
 check 0 retry run -- 'hostname'
@@ -225,22 +231,26 @@ cat > infra/session.sh <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s %s\n' "$1" "$2" >> "$work/calls"
-[[ $1 == run ]] || exit 0
+if [[ $1 == reboot ]]; then [[ $scenario != "reboot_$2" ]]; exit; fi
 printf '%s' "$4" > "$work/last"
 case $4 in
     *Install-ADDSForest*) [[ $scenario != forest ]] ;;
-    *'djoin.exe /provision'*)
+    *'djoin.exe @join'*)
         [[ $4 == *"-Computer 'EC2AMAZ-TEST'" ]]
         if [[ $scenario == address ]]; then echo '{"address":"192.0.2.1","blob":"c2VjcmV0"}'
         elif [[ $scenario == blob ]]; then echo "{\"address\":\"10.0.0.5\",\"blob\":\"x' ; calc\"}"
+        elif [[ $scenario == noise ]]; then printf 'WARNING: x\r\n{"address":"10.0.0.5","blob":"c2VjcmV0"}\r\n'
+        elif [[ $scenario == silent ]]; then echo 'WARNING: x'
         else echo '{"address":"10.0.0.5","blob":"c2VjcmV0"}'; fi ;;
-    *'djoin.exe /requestODJ'*) [[ $4 == *"-DnsServer '10.0.0.5' -Blob 'c2VjcmV0'" ]] ;;
+    *DomainRole) if [[ $scenario == again ]]; then printf '5\r\n'; else printf '2\r\n'; fi ;;
+    *'djoin.exe /requestODJ'*) [[ $scenario != join && $4 == *"-DnsServer '10.0.0.5' -Blob 'c2VjcmV0'" ]] ;;
     '$env:COMPUTERNAME')
         if [[ $scenario == name ]]; then echo "x'; calc"; else printf 'EC2AMAZ-TEST\r\n'; fi ;;
     *Test-ComputerSecureChannel*) [[ $scenario != trust ]] ;;
 esac
 SH
-for case in 'ok 0 7' 'forest 1 1' 'name 1 3' 'address 1 4' 'blob 1 4' 'trust 1 7'; do
+for case in 'ok 0 8' 'noise 0 8' 'again 0 6' 'forest 1 2' 'reboot_dc 1 3' 'name 1 4' 'address 1 5' 'blob 1 5' 'silent 1 5' \
+    'join 1 6' 'reboot_member 1 7' 'trust 1 8'; do
     read -r scenario expected calls <<<"$case"
     export scenario
     : > "$work/calls"

@@ -6,6 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
 # A resolver that cannot find AWS would cut this server off from Systems Manager.
 [void](Resolve-DnsName -Name ssm.ap-northeast-1.amazonaws.com -Server $DnsServer -DnsOnly)
 $adapter = Get-NetIPConfiguration | Where-Object IPv4DefaultGateway

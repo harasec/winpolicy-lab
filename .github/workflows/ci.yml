@@ -8,12 +8,14 @@ on:
       - '!**/*.md'
       - '!docs/**'
       - '!infra/**'
+      - 'infra/**/*.ps1'
   pull_request:
     paths:
       - '**'
       - '!**/*.md'
       - '!docs/**'
       - '!infra/**'
+      - 'infra/**/*.ps1'
 
 permissions:
   contents: read
