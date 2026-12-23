@@ -118,6 +118,7 @@ function Get-RestorePlan {
     }
     [pscustomobject]@{
         State=$state; Keys=$keys; Entries=$policy.Entries; Security=$original; SecurityItems=$security; Inf=$inf
+        SystemNames=@(Get-RestoredSystemName $security $original)
         RestoreAudit=$restoreAudit; Audit=(Read-AuditMap "$Backup/effective.csv")
         RawItems=$rawItems; Managed=$managed; Records=$policy.Records; RestoreFiles=$files; Skipped=$skipped
         Force=$Force
@@ -151,8 +152,7 @@ function Confirm-Restoration {
         if (!(Test-RawEquality (Read-RawValue $item) $expected)) { $differences += $item.id }
     }
     $security = Get-CompleteSecurity $current.Security $Plan.SecurityItems
-    $system = @($Plan.SecurityItems | Where-Object section -eq 'System Access')
-    foreach ($name in Get-RestoredSystemName $system) {
+    foreach ($name in $Plan.SystemNames) {
         if (![string]::Equals($security[$name],$Plan.Security[$name],[StringComparison]::Ordinal)) { $differences += $name }
     }
     foreach ($item in $Plan.SecurityItems | Where-Object type -eq right) {
@@ -176,6 +176,9 @@ function Confirm-Restoration {
 
 function Invoke-RestorePlan {
     param($Plan, $Backup, $Exe, $Temp)
+    if (Get-UnreadableSystemName $Plan.SecurityItems $Plan.Security) {
+        Write-Warning 'AllowAdministratorLockout was not restored because it could not be read at backup time.'
+    }
     # A retry must not mistake files changed by this attempt for third-party edits.
     $marker = Join-Path $Backup 'restoring.xml'
     $retry = [IO.File]::Exists($marker)
@@ -210,6 +213,14 @@ function Invoke-RestorePlan {
         Invoke-Native auditpol.exe @('/restore',"/file:$auditPath") | Out-Null
     }
     Repair-RawValue $Plan
+    # secedit ignores both intervals when disabling lockout.
+    if ($Plan.SystemNames -contains 'LockoutBadCount' -and '0'.Equals($Plan.Security.LockoutBadCount)) {
+        $current = Read-LockoutInterval
+        if ($current.LockoutDuration -ne $Plan.Security.LockoutDuration -or
+            $current.ResetLockoutCount -ne $Plan.Security.ResetLockoutCount) {
+            Write-LockoutInterval $Plan.Security.LockoutDuration $Plan.Security.ResetLockoutCount
+        }
+    }
     Confirm-Restoration $Plan $Backup $Temp
     [IO.File]::Delete($marker)
 }

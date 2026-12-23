@@ -97,6 +97,27 @@ function Get-CompleteSecurity {
     $values
 }
 
+function Write-LockoutWarning {
+    Write-Warning 'AllowAdministratorLockout cannot be read while the lockout threshold is 0. Restore will not change it back.'
+}
+
+function Assert-LockoutChange {
+    param($Items, $Results)
+    # A zero threshold hides this setting, so a change could be neither checked nor undone.
+    $hidden = @($Items | Where-Object { $_.name -eq 'AllowAdministratorLockout' -and $_.section -eq 'System Access' -and
+        $null -eq ($Results | Where-Object Id -eq $_.id).Actual })
+    if (!$hidden.Count) { return }
+    # The default domain policy resets the threshold to 0 on the next refresh.
+    if (Test-DomainMember) {
+        throw 'AllowAdministratorLockout cannot be read while the lockout threshold is 0. Exclude it on a domain member.'
+    }
+    $threshold = @($Items | Where-Object { $_.name -eq 'LockoutBadCount' -and $_.section -eq 'System Access' -and $_.value -gt 0 })
+    if (!$threshold.Count) {
+        throw 'AllowAdministratorLockout cannot be read back. Apply it together with a LockoutBadCount above 0.'
+    }
+    Write-LockoutWarning
+}
+
 function Save-Snapshot {
     param($Items, $Path, $Changed)
     if (Test-Path -LiteralPath $Path) { throw "Backup already exists: $Path" }
