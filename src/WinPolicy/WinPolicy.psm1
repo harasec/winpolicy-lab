@@ -48,6 +48,7 @@ function Backup-LocalPolicy {
     Confirm-Environment
     $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     Save-Snapshot $items $destination $items.id
+    if (Get-UnreadableSystemName $items (Read-Security "$destination/security.inf")) { Write-LockoutWarning }
     $keys = @($items | Where-Object type -eq registry | ForEach-Object { $_.key } | Sort-Object -Unique)
     if ($keys.Count) { $null = Read-PolicyBackup $destination $keys }
 }

@@ -69,6 +69,25 @@ InModuleScope WinPolicy {
             $script:sim.calls.Count | Should -Be 0
             Test-Path $script:backup | Should -BeFalse
         }
+        It 'stops on a domain member, where a domain GPO can hide the setting again, but still backs up' {
+            $script:sim.domain = $true
+            { Set-LocalPolicy $script:def @options } | Should -Throw '*AllowAdministratorLockout*domain member*'
+            $script:sim.calls.Count | Should -Be 0
+            Test-Path $script:backup | Should -BeFalse
+            Backup-LocalPolicy $script:def $script:backup -WarningVariable saved
+            @($saved -match 'cannot be read').Count | Should -Be 1
+            Test-Path "$script:backup/state.xml" | Should -BeTrue
+        }
+        It 'applies on a domain member while the threshold makes the setting readable' {
+            $script:sim.domain = $true
+            $script:sim.lockout = 5
+            @(Set-LocalPolicy $script:def @options -Include admin).InDesiredState | Should -BeTrue
+        }
+        It 'warns in a preview that the change cannot be undone' {
+            Set-LocalPolicy $script:def @options -WhatIf -WarningVariable preview
+            @($preview -match 'cannot be read.*Restore').Count | Should -Be 1
+            Test-Path $script:backup | Should -BeFalse
+        }
         It 'applies administrator lockout alone while the threshold makes it readable' {
             $script:sim.lockout = 5
             @(Set-LocalPolicy $script:def @options -Include admin -WarningAction Stop).InDesiredState | Should -BeTrue
