@@ -201,7 +201,8 @@ push_files() {
         local tools=(tools/*.ps1)
         ((${#tools[@]})) || fail 'tools/*.ps1 がありません。'
         [[ ! -L tools ]] || fail 'tools は実ディレクトリにしてください。'
-        find policies src tests "${tools[@]}" Invoke-WinPolicy.ps1 -type f -print0 > "$tmp/files"
+        # CI runs the unit tests, and with them the archive exceeds the size of one command.
+        find policies src tests "${tools[@]}" Invoke-WinPolicy.ps1 -path tests/Unit -prune -o -type f -print0 > "$tmp/files"
         xargs -0 -r zip -q -X "$tmp/lab.zip" < "$tmp/files"
     )
     digest=$(sha256sum "$tmp/lab.zip")

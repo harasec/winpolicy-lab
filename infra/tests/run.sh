@@ -176,7 +176,8 @@ grep -q AccessDenied "$work/err"
 check 1 pending run -- 'hostname'
 [[ $(grep -c get-command-invocation "$work/aws.log") == 660 ]]
 
-touch policies/test.json src/test.psm1 tools/example.ps1 tools/excluded.exe tests/test.ps1 Invoke-WinPolicy.ps1
+mkdir -p tests/Unit
+touch policies/test.json src/test.psm1 tools/example.ps1 tools/excluded.exe tests/test.ps1 tests/Unit/excluded.ps1 Invoke-WinPolicy.ps1
 check 0 zip push
 jq -jr '.Parameters.commands[0]' "$work/request" > "$work/remote"
 sed -n "s/^\\\$encoded = '\\(.*\\)'$/\\1/p" "$work/remote" | base64 -d > "$work/files.zip"
