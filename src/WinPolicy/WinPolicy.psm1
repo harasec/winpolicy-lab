@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Formats.ps1"
 . "$PSScriptRoot/Snapshot.ps1"
 . "$PSScriptRoot/Restore.ps1"
+. "$PSScriptRoot/GpoBackup.ps1"
 
 function Test-LocalPolicy {
     [CmdletBinding()]
@@ -20,7 +21,7 @@ function Test-LocalPolicy {
         [switch]$Effective
     )
     Confirm-Environment
-    $selection = Get-SelectedPolicy $DefinitionPath $PSBoundParameters -ReportExceptions
+    $selection = Get-SelectedPolicy $DefinitionPath $PSBoundParameters -ReportExceptions -KeepUser:$Effective
     if (!$selection.Reasons.Count) { return Get-PolicyResult $selection.Items -Effective:$Effective }
     $results = @{}
     if ($selection.Items.Count) {
@@ -140,4 +141,32 @@ function Restore-LocalPolicy {
     } finally { Remove-WorkDirectory $temp }
 }
 
-Export-ModuleMember -Function Test-LocalPolicy, Backup-LocalPolicy, Set-LocalPolicy, Restore-LocalPolicy
+function Export-GpoBackup {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
+        [Parameter(Mandatory,Position=1)][string]$Path,
+        [Parameter(Mandatory,Position=2)][string]$Name,
+        [ValidateNotNullOrEmpty()][object[]]$Profile,
+        [object[]]$Include,
+        [object[]]$Exclude,
+        [ValidateNotNullOrEmpty()][string]$ExceptionPath
+    )
+    if (!$Name.Trim() -or $Name -match '[\x00-\x1f]|\]\]>') { throw 'Invalid GPO name.' }
+    $items = (Get-SelectedPolicy $DefinitionPath $PSBoundParameters -KeepUser).Items
+    # The target computers are unknown here, so check the assignments on their own.
+    Assert-RightChange $items @($items | ForEach-Object { @{Id=$_.id; Actual=@()} })
+    $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if (!$PSCmdlet.ShouldProcess($root, "Create a GPO backup of '$Name'")) { return }
+    $user = @($items | Where-Object scope -eq user)
+    $computer = @($items | Where-Object { $_.scope -ne 'user' })
+    $backupId = "{$([guid]::NewGuid())}".ToUpperInvariant()
+    $gpoId = "{$([guid]::NewGuid())}".ToUpperInvariant()
+    $folder = Join-Path $root $backupId
+    Write-GpoContent "$folder/DomainSysvol/GPO" $computer $user
+    [IO.File]::WriteAllText("$folder/Backup.xml", (Get-GpoDescription $Name $gpoId $computer $user))
+    [IO.File]::WriteAllText("$folder/bkupInfo.xml", (Get-GpoInformation $Name $gpoId $backupId))
+    [pscustomobject]@{Id=$backupId; Name=$Name; Path=$root; Count=$items.Count}
+}
+
+Export-ModuleMember -Function Test-LocalPolicy, Backup-LocalPolicy, Set-LocalPolicy, Restore-LocalPolicy, Export-GpoBackup

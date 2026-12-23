@@ -167,17 +167,18 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             foreach ($id in $seeded.Keys) {
                 & $module { param($Item,$Raw) Write-RawValue $Item $Raw } ($items | Where-Object id -eq $id) $seeded[$id]
             }
-            # The export lists the guest by name, and the same run renames that account.
+            # The export lists the guest by name, and the same run renames that account. It also renames
+            # the administrator, which is often the account that has to run the restore.
             Invoke-SeedRight 'SeDenyInteractiveLogonRight = Guest','SeDenyBatchLogonRight = *S-1-5-32-546,*S-1-5-32-551'
             $before = @(Get-Observation 'before' $fixture)
             ($before -match '^right SeDenyInteractiveLogonRight S-1-5-21-[0-9-]+-501$') | Should -Not -BeNullOrEmpty
             @($before -match '^right SeDenyBatchLogonRight ').Count | Should -Be 2
             Assert-RoundTrip $before $fixture {
-                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 16
-                Assert-Applied @(Test-LocalPolicy $fixture) 16
-                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 16
+                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 17
+                Assert-Applied @(Test-LocalPolicy $fixture) 17
+                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 17
                 & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
-                Assert-Applied @(Test-LocalPolicy $fixture) 16
+                Assert-Applied @(Test-LocalPolicy $fixture) 17
                 $expected = ($items | Where-Object id -eq message).value
                 (Test-LocalPolicy $fixture -Include 'message').Actual | Should -BeExactly $expected
                 $updated = @(Get-Observation 'updated' $fixture)
@@ -203,6 +204,47 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             }
         }
         Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
+    It 'imports exported GPO backups with LGPO and restores <File>' -ForEach @(
+        @{File='policies/baseline.json'}, @{File='tests/Integration/types.json'}
+    ) {
+        $fixture = Join-Path $run 'export.json'
+        [void](New-Item -ItemType Directory $run)
+        $items = @(& $module { param($Path) Read-Definition $Path } "$root/$File")
+        # LGPO registers every extension that the backup lists. This one has no effect without its service.
+        $search = '{7933F41E-56F8-41D6-A31C-4148A711EE93}'
+        $items[0] | Add-Member clientExtension $search
+        ConvertTo-Json -InputObject $items -Depth 5 | Set-Content $fixture -Encoding UTF8
+        $before = @(Get-Observation 'before' $fixture)
+        @(Test-LocalPolicy $fixture | Where-Object { !$_.InDesiredState }).Count | Should -BeGreaterThan 0
+        Assert-RoundTrip $before $fixture {
+            Backup-LocalPolicy $fixture $save
+            $gpo = Export-GpoBackup $fixture "$run/gpo" 'Sample policy'
+            & $module { param($Exe,$Path) Invoke-Lgpo $Exe @('/g',$Path) | Out-Null } $exe "$run/gpo/$($gpo.Id)"
+            & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
+            Assert-Applied @(Test-LocalPolicy $fixture) $items.Count
+            Get-Content "$env:SystemRoot/System32/GroupPolicy/gpt.ini" -Raw | Should -BeLike "*gPCMachineExtensionNames=*$search*"
+        }
+        Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
+    It 'imports the user half of an exported GPO backup' {
+        $key = 'Software\Policies\WinPolicyTest\' + [guid]::NewGuid().ToString('N')
+        $fixture = Join-Path $TestDrive 'gpo-user.json'
+        $item = @{id='user'; description='fixture'; type='registry'; scope='user'; key=$key; name='Text'; kind='SZ'; value='A, B'}
+        ConvertTo-Json -InputObject @($item) | Set-Content $fixture -Encoding UTF8
+        $gpo = Export-GpoBackup $fixture "$TestDrive/gpo-user" 'Sample user policy'
+        Invoke-WithCleanup {
+            & $module { param($Exe,$Path) Invoke-Lgpo $Exe @('/g',$Path) | Out-Null } $exe "$TestDrive/gpo-user/$($gpo.Id)"
+            $records = @(& $module { param($Path,$Key) Read-RegistryPol $Path $Key } `
+                "$env:SystemRoot/System32/GroupPolicy/User/registry.pol" $key)
+            $records.Count | Should -Be 1
+            "$($records[0].Name) $($records[0].Type) $([Text.Encoding]::Unicode.GetString($records[0].Data))" |
+                Should -BeExactly "Text 1 A, B`0"
+        } {
+            Invoke-SeedText "User`r`n$key`r`n*`r`nCLEAR"
+        }
     }
 
     It 'evaluates user policies in every loaded profile' {

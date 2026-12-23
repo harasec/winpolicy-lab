@@ -2,6 +2,7 @@
 $script:field = '(?:"(?:[^"]|"")*"|[^",]*)'
 $script:auditRow = '(?i)^(?<prefix>' + $script:field + ',(?!"?S-1-)(?:' + $script:field + ',){2}"?(?<guid>' +
     $script:guidPattern + ')"?,)' + $script:field + ',(?:"")?,"?(?<setting>[0-4])"?\s*$'
+$script:auditLabels = @('No Auditing','Success','Failure','Success and Failure')
 
 function Get-AuditEncoding {
     param($Path)
@@ -37,7 +38,6 @@ function Write-AuditOverlay {
     param($Source, $Items, $Path)
     $changes = @{}
     foreach ($item in $Items) { $changes[$item.guid] = $item }
-    $labels = @('No Auditing','Success','Failure','Success and Failure')
     $encoding = Get-AuditEncoding $Source
     $lines = foreach ($line in [IO.File]::ReadAllLines($Source,$encoding)) {
         if ($line -match $script:auditRow -and $changes.ContainsKey($Matches.guid)) {
@@ -46,7 +46,7 @@ function Write-AuditOverlay {
             if ($change.accept.include) {
                 $setting = ([int]$Matches.setting -band 3) -bor $setting
             }
-            "$($Matches.prefix)$($labels[$setting]),,$setting"
+            "$($Matches.prefix)$($script:auditLabels[$setting]),,$setting"
             $changes.Remove($Matches.guid)
         } else { $line }
     }

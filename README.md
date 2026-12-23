@@ -6,7 +6,7 @@ Windows Server 2022 のローカルポリシーを PowerShell で変更し、確
 
 | 論点 | 決定 |
 |---|---|
-| 対象 | まずローカルポリシー。ドメイン GPO は後日、別に用意した AD の検証環境で行う |
+| 対象 | ローカルポリシーの変更と、ドメイン GPO のバックアップの書き出し。ドメインでの確認は、別に用意した AD の検証環境で行う |
 | 設定の範囲 | 管理用テンプレート・アカウント／セキュリティ・監査の代表 10 項目。定義ファイル（JSON）に足して増やす |
 | 適用の道具 | Microsoft の `LGPO.exe` v3.0。リポジトリには入れず、取得してハッシュを照合する |
 | 確認の道具 | 適用とは別の道具（レジストリの読み取り、`secedit /export`、`auditpol`）で読み戻す |
@@ -106,9 +106,44 @@ Test-LocalPolicy -DefinitionPath $definition | Where-Object { $_.Status -in 'Non
 Backup-LocalPolicy -DefinitionPath $definition -Path .\backups\manual
 ~~~
 
+## GPO のバックアップの書き出し
+
+同じ定義から、ドメインの GPO に取り込めるバックアップを作れます。書き出しはファイルを作るだけで、実行したコンピューターの設定は変えません。管理者権限も LGPO.exe も要りません。
+
+~~~powershell
+$gpo = .\Invoke-WinPolicy.ps1 -Action Export -DefinitionPath .\lab.json -Include '42' -GpoPath .\gpo -GpoName 'Lab - Server'
+$gpo
+~~~
+
+`-GpoPath` の下に新しい GUID のフォルダーを作り、Id、Name、Path、Count を返します。既存のフォルダーは上書きしません。Profile、Include、Exclude、ExceptionPath は Test や Apply と同じように使え、例外にした項目は含めません。`-WhatIf` では何も書きません。
+
+取り込みは、GroupPolicy モジュールのあるドメインのコンピューターで行います。取り込んだだけではどこにも効かず、OU などにリンクして初めて効きます。
+
+~~~powershell
+Import-GPO -BackupId $gpo.Id -Path $gpo.Path -TargetName $gpo.Name -CreateIfNeeded
+~~~
+
+**GPO は、効く相手ごとに分けてください。** 1 つにまとめると、リンクした場所によって一部の設定が効きません。
+
+| 設定 | リンク先 |
+|---|---|
+| コンピューターの設定 | 対象のサーバーがある OU |
+| パスワードとロックアウト | ドメインの最上位。ドメインのアカウントには、ここにリンクした GPO の値だけが効く |
+| `scope` が `user` の設定 | ユーザーのいる OU。サーバーの OU にリンクするなら、ループバック処理が要る |
+
+ローカルポリシーへの適用とは、次の点が違います。
+
+- 今の値が分からないので、`accept` の `include` を指定した項目も `value` だけを書きます。**ユーザー権利では、今の割り当てが `value` で置き換わります。** 残したいアカウントは `value` に加えてください。
+- 管理者を締め出す権利の検査は、`value` だけを見て行います。Administrators が必要な権利では、`include` を使う場合も `value` に書いてください。
+- GPO を外しても、すべてが元に戻るわけではありません。ユーザー権利などのセキュリティ設定は、サーバーに残ることがあります。配る前に、対象のサーバーで `Backup-LocalPolicy` を実行してください。
+
+Windows には、専用の処理（クライアント側拡張）を GPO に登録しないと働かない設定があります。ADMX の `<policy>` に `clientExtension` 属性があれば、その GUID を定義の `clientExtension` に書いてください。registry の項目だけに使え、Export だけが読みます。
+
+書き出した GPO は、CI の `windows-2022` で `LGPO.exe /g` に取り込ませ、Test の合格と復元を確かめています。ドメインの `Import-GPO` では、まだ確かめていません。
+
 ## 項目の追加
 
-定義は policies/baseline.json と同じ UTF-8 の JSON 配列です。各項目に一意の `id`、説明の `description`、`type` と目標値 `value` を指定します。`absent: true` のときは value を省きます。未知のプロパティや種類に合わない指定はエラーです。
+定義は policies/baseline.json と同じ UTF-8 の JSON 配列です。各項目に一意の `id`、説明の `description`、`type` と目標値 `value` を指定します。`absent: true` のときは value を省きます。GPO への書き出しで使う `clientExtension` は、上の節を参照してください。未知のプロパティや種類に合わない指定はエラーです。
 
 ~~~json
 [
@@ -132,8 +167,8 @@ Backup-LocalPolicy -DefinitionPath $definition -Path .\backups\manual
 | type | 指定内容 |
 |---|---|
 | registry | `scope` は既定の `computer`（HKLM）か `user`（各ユーザーのハイブ）。`key` は相対パスで、波括弧付き GUID、日本語や記号を含むキーも指定可能。空の区間、前後に空白のある区間、`.`、`..`、制御文字、パス先頭のセミコロンと、`HKLM\` などのハイブ名で始まるパスは不可。`name` は値名。GUID や `\\*\NETLOGON` も指定可能。空の名前、改行、NUL、先頭の `**` と `;`、前後の空白、`(Default)` は不可。`absent: true` は値がないことを求め、kind、value、accept は併記不可 |
-| security | `section` が `System Access` の場合、`name` は INF の項目名。非負整数または NewAdministratorName、NewGuestName などの文字列を指定。文字列に空文字、改行、NUL、二重引用符は不可。`Registry Values` では HKLM 相対の key、name、kind を指定。key と name に `=` や `,` は不可 |
-| audit | `guid` は波括弧付きのサブカテゴリ GUID。value は 0 が監査なし、1 が成功、2 が失敗、3 が両方 |
+| security | `section` が `System Access` の場合、`name` は Windows Server 2022 の `secedit /export` が書き出す項目名だけで、綴りの違う名前はエラー。非負整数または NewAdministratorName、NewGuestName などの文字列を指定。文字列に空文字、改行、NUL、二重引用符は不可。`Registry Values` では HKLM 相対の key、name、kind を指定。key と name に `=` や `,` は不可 |
+| audit | `guid` は波括弧付きのサブカテゴリ GUID で、Windows Server 2022 の `auditpol` にあるものだけ。value は 0 が監査なし、1 が成功、2 が失敗、3 が両方 |
 | right | `name` は SeNetworkLogonRight や SeTcbPrivilege など、`src/WinPolicy/Rights.ps1` にある権利名。value は `["S-1-5-32-546"]` など重複のない SID 文字列の配列。`[]` は誰にも与えない指定。SID の集合で比較 |
 
 `user` は registry 専用です。JSON 内で `\` は `\\` と書きます。registry と Registry Values は次の `kind` を使い、保存型も照合します。

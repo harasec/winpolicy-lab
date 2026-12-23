@@ -1,5 +1,16 @@
 $script:guidPattern = '\{[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}'
 $script:lockoutKeys = @('LockoutBadCount','ResetLockoutCount','LockoutDuration')
+# The names and subcategories that secedit and auditpol list on Windows Server 2022.
+$script:accountTexts = @('NewAdministratorName','NewGuestName')
+$script:accountNumbers = $script:lockoutKeys + @(
+    'MinimumPasswordAge','MaximumPasswordAge','MinimumPasswordLength','PasswordComplexity','PasswordHistorySize',
+    'ClearTextPassword','AllowAdministratorLockout','RequireLogonToChangePassword','ForceLogoffWhenHourExpire',
+    'LSAAnonymousNameLookup','EnableAdminAccount','EnableGuestAccount'
+)
+$script:subcategoryPattern = '\A\{0CCE92([1-3][0-9A-F]|4[0-9AB])-69AE-11D9-BED3-505054503030\}\z'
+# These handlers already come with the policy type.
+$script:builtInExtensions = @('{35378EAC-683F-11D2-A89A-00C04FBBCFA2}','{827D319E-6EAC-11D2-A4EA-00C04F79F83A}',
+    '{F3CCC681-B74C-4060-9F26-CD84525DCA2A}')
 
 $script:identifier = '\A[A-Za-z0-9._-]+\z'
 $script:infKey = '\A[a-z0-9_][a-z0-9_. ()-]*(\\[a-z0-9_][a-z0-9_. ()-]*)*\z'
@@ -126,8 +137,11 @@ function Assert-PolicyItem {
         $allowed += 'key','kind'
         if (!(Test-RegistryKey $Item.key)) { throw "Invalid registry key for $id" }
         if ($Item.type -eq 'registry') {
-            $allowed += 'absent'
+            $allowed += 'absent','clientExtension'
             if ('absent' -in $fields -and $Item.absent -isnot [bool]) { throw "Invalid absent for $id" }
+            if ('clientExtension' -in $fields -and ($Item.clientExtension -isnot [string] -or
+                $Item.clientExtension -notmatch ("\A" + $script:guidPattern + "\z") -or
+                $Item.clientExtension -in $script:builtInExtensions)) { throw "Invalid clientExtension for $id" }
         } elseif ($Item.key -notmatch $script:infKey) {
             throw "Invalid INF registry key for $id"
         } elseif ('templateKind' -in $fields) {
@@ -162,6 +176,13 @@ function Assert-PolicyIntent {
     if ($Item.type -ne 'audit' -and $Item.name -match '\A(;|\s|\(default\)\z)|\s\z') { throw "Invalid name for $id" }
     if ($Item.section -eq 'Registry Values' -and $Item.kind -eq 'MULTI_SZ' -and @($Item.value -match ',').Count) {
         throw "Invalid list element for $id. A security template splits it at the comma."
+    }
+    if ($Item.section -eq 'System Access') {
+        $known = if ($Item.value -is [string]) { $script:accountTexts } else { $script:accountNumbers }
+        if ($Item.name -notin $known) { throw "Unknown System Access name or wrong value type for $id" }
+    }
+    if ($Item.type -eq 'audit' -and $Item.guid -notmatch $script:subcategoryPattern) {
+        throw "Unknown audit subcategory for $id"
     }
     $rule = $Item.accept
     if ($null -eq $rule) { return }

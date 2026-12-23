@@ -35,6 +35,11 @@ function Restore-LocalPolicy {
     param($BackupPath,$LgpoPath,[switch]$Force)
     $PSBoundParameters
 }
+function Export-GpoBackup {
+    [CmdletBinding(SupportsShouldProcess)]
+    param($DefinitionPath,$Path,$Name,$Profile,$Include,$Exclude,$ExceptionPath)
+    $PSBoundParameters
+}
 '@
     }
     AfterAll {
@@ -116,6 +121,22 @@ function Restore-LocalPolicy {
             $LASTEXITCODE | Should -Be 1
         }
     }
+    It 'forwards the selection to Export and requires a folder and a name' {
+        $options = & $entry -Action Export -DefinitionPath match -GpoPath out -GpoName 'A B' -Include '1,2' -WhatIf
+        $LASTEXITCODE | Should -Be 0
+        "$($options.Path)/$($options.Name)/$($options.Include -join '+')" | Should -BeExactly 'out/A B/1+2'
+        $options.WhatIf | Should -BeTrue
+        foreach ($params in @{GpoPath='out'}, @{GpoName='A'}, @{GpoPath='out';GpoName='A';BackupPath='save'},
+            @{GpoPath='out';GpoName='A';LgpoPath='x.exe'}, @{GpoPath='out';GpoName='A';Effective=$true}) {
+            & $entry -Action Export -DefinitionPath match @params 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+        foreach ($name in 'GpoPath','GpoName') {
+            $params = @{$name='x'}
+            & $entry -Action Test -DefinitionPath match @params 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+    }
     It 'passes WhatIf and explicit Confirm switches for <Action>' -ForEach @(
         @{Action='Apply'}, @{Action='Restore'}
     ) {
@@ -133,6 +154,16 @@ function Restore-LocalPolicy {
 
 Import-Module "$PSScriptRoot/../../src/WinPolicy/WinPolicy.psd1" -Force
 InModuleScope WinPolicy {
+    Describe 'Domain membership' {
+        It 'reports <Expected> for join status <Status>' -ForEach @(
+            @{Status=0; Expected=$false}, @{Status=1; Expected=$false}, @{Status=2; Expected=$false}, @{Status=3; Expected=$true}
+        ) {
+            $script:join = $Status
+            Mock Get-JoinStatus { $script:join }
+            Test-DomainMember | Should -Be $Expected
+        }
+    }
+
     Describe 'Native process output' {
         BeforeAll {
             $program = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName

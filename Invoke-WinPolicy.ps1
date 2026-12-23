@@ -1,6 +1,6 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [Parameter(Mandatory)][ValidateSet('Test','Apply','Restore')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Test','Apply','Restore','Export')][string]$Action,
     [string]$DefinitionPath,
     [string]$BackupPath,
     [string]$LgpoPath,
@@ -9,7 +9,9 @@ param(
     [object[]]$Include,
     [object[]]$Exclude,
     [string]$ExceptionPath,
-    [switch]$Effective
+    [switch]$Effective,
+    [string]$GpoPath,
+    [string]$GpoName
 )
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File.
@@ -21,6 +23,12 @@ try {
     }
     if ($PSBoundParameters.ContainsKey('Effective') -and $Action -ne 'Test') {
         throw '-Effective is only valid for Test.'
+    }
+    foreach ($name in 'GpoPath','GpoName') {
+        if ($Action -ne 'Export' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is only valid for Export." }
+    }
+    foreach ($name in 'BackupPath','LgpoPath') {
+        if ($Action -eq 'Export' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is not valid for Export." }
     }
     $selection = @{}
     foreach ($name in 'Profile','Include','Exclude','ExceptionPath') {
@@ -44,13 +52,17 @@ try {
         $rows
         if ($rows | Where-Object { $_.Status -in 'NonCompliant','NotEvaluated' }) { exit 2 }
     } else {
-        if ([string]::IsNullOrWhiteSpace($BackupPath)) { throw 'Specify -BackupPath.' }
-        $options = @{BackupPath=$BackupPath; LgpoPath=$LgpoPath; WhatIf=$WhatIfPreference}
+        $options = @{WhatIf=$WhatIfPreference}
         if ($PSBoundParameters.ContainsKey('Confirm')) { $options.Confirm = $PSBoundParameters['Confirm'] }
-        if ($Action -eq 'Apply') {
-            Set-LocalPolicy -DefinitionPath $DefinitionPath @selection @options
+        if ($Action -eq 'Export') {
+            if ([string]::IsNullOrWhiteSpace($GpoPath)) { throw 'Specify -GpoPath.' }
+            if ([string]::IsNullOrWhiteSpace($GpoName)) { throw 'Specify -GpoName.' }
+            Export-GpoBackup -DefinitionPath $DefinitionPath -Path $GpoPath -Name $GpoName @selection @options
         } else {
-            Restore-LocalPolicy @options -Force:$Force
+            if ([string]::IsNullOrWhiteSpace($BackupPath)) { throw 'Specify -BackupPath.' }
+            $options += @{BackupPath=$BackupPath; LgpoPath=$LgpoPath}
+            if ($Action -eq 'Apply') { Set-LocalPolicy -DefinitionPath $DefinitionPath @selection @options }
+            else { Restore-LocalPolicy @options -Force:$Force }
         }
     }
     exit 0
