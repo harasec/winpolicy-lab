@@ -1,5 +1,7 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Platform.ps1"
+. "$PSScriptRoot/Compare.ps1"
+. "$PSScriptRoot/Rights.ps1"
 . "$PSScriptRoot/Definition.ps1"
 . "$PSScriptRoot/RegistryPol.ps1"
 . "$PSScriptRoot/Formats.ps1"
@@ -8,19 +10,24 @@ $ErrorActionPreference = 'Stop'
 
 function Test-LocalPolicy {
     [CmdletBinding()]
-    param([Parameter(Mandatory,Position=0)][string]$DefinitionPath)
+    param(
+        [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
+        [ValidateNotNullOrEmpty()][string[]]$Profile,
+        [switch]$Effective
+    )
     Confirm-Environment
-    $items = @(Read-Definition $DefinitionPath)
-    Get-PolicyResult $items
+    $items = @(Get-SelectedPolicy $DefinitionPath $Profile -Effective:$Effective)
+    Get-PolicyResult $items -Effective:$Effective
 }
 
 function Backup-LocalPolicy {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
-        [Parameter(Mandatory,Position=1)][string]$Path
+        [Parameter(Mandatory,Position=1)][string]$Path,
+        [ValidateNotNullOrEmpty()][string[]]$Profile
     )
-    $items = @(Read-Definition $DefinitionPath)
+    $items = @(Get-SelectedPolicy $DefinitionPath $Profile)
     Confirm-Environment
     $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     Save-Snapshot $items $destination $items.id
@@ -29,22 +36,22 @@ function Backup-LocalPolicy {
 }
 
 function Invoke-PolicyChange {
-    param($Changes, $Backup, $Exe, $Temp)
+    param($Changes, $Backup, $Exe, $Temp, $SecurityState)
     $registry = @($Changes | Where-Object type -eq registry)
-    $security = @($Changes | Where-Object type -eq security)
+    $security = @($Changes | Where-Object { $_.type -in 'security','right' })
     $audit = @($Changes | Where-Object type -eq audit)
     $text = Join-Path $Temp 'apply.txt'
     $inf = Join-Path $Temp 'apply.inf'
     $csv = Join-Path $Temp 'apply.csv'
     if ($registry.Count) {
         $blocks = foreach ($item in $registry) {
-            @('Computer',$item.key,$item.name,"DWORD:$($item.value)") -join "`r`n"
+            @('Computer',$item.key,$item.name,(ConvertTo-LgpoAction $item)) -join "`r`n"
         }
         Write-UnicodePolicy $text ($blocks -join "`r`n`r`n")
         Invoke-Lgpo $Exe @('/t',$text) | Out-Null
     }
     if ($security.Count) {
-        Write-UnicodePolicy $inf @(Get-SecurityTemplate $security)
+        Write-UnicodePolicy $inf @(Get-SecurityTemplate $security -Current $SecurityState)
         Invoke-Lgpo $Exe @('/s',$inf) | Out-Null
     }
     if ($audit.Count) {
@@ -58,9 +65,10 @@ function Set-LocalPolicy {
     param(
         [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
         [Parameter(Mandatory,Position=1)][string]$BackupPath,
-        [Parameter(Mandatory,Position=2)][string]$LgpoPath
+        [Parameter(Mandatory,Position=2)][string]$LgpoPath,
+        [ValidateNotNullOrEmpty()][string[]]$Profile
     )
-    $items = @(Read-Definition $DefinitionPath)
+    $items = @(Get-SelectedPolicy $DefinitionPath $Profile)
     Confirm-Environment
     $before = @(Get-PolicyResult $items)
     $ids = @($before | Where-Object { !$_.InDesiredState } | ForEach-Object { $_.Id })
@@ -81,7 +89,7 @@ function Set-LocalPolicy {
             }
         }
         try {
-            Invoke-PolicyChange $changes $backup $exe $temp
+            Invoke-PolicyChange $changes $backup $exe $temp $plan.Security
             Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
             $after = @(Get-PolicyResult $items)
             $failed = @($after | Where-Object { !$_.InDesiredState } | ForEach-Object { $_.Id })

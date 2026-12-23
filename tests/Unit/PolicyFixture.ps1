@@ -1,3 +1,10 @@
+function ConvertFrom-FixtureText($Text) {
+    [regex]::Replace($Text, '\\([\\0rn])', {
+        param($Match)
+        @{'\0'="`0"; '\r'="`r"; '\n'="`n"; '\\'='\'}[$Match.Value]
+    })
+}
+
 function Write-FixturePol($Path, $Lines) {
     $writer = [IO.BinaryWriter]::new([IO.File]::Create($Path))
     $utf = [Text.Encoding]::Unicode
@@ -10,8 +17,8 @@ function Write-FixturePol($Path, $Lines) {
             $action = $rows[$i+3]
             switch -Regex ($action) {
                 '^DWORD:(\d+)$' { $kind=4; $bytes=[BitConverter]::GetBytes([uint32]$Matches[1]) }
-                '^SZ:(.*)$' { $kind=1; $bytes=$utf.GetBytes($Matches[1] + "`0") }
-                '^MULTISZ:(.*)$' { $kind=7; $bytes=$utf.GetBytes($Matches[1] + "`0`0") }
+                '^(SZ|EXSZ):(.*)$' { $kind=@{SZ=1;EXSZ=2}[$Matches[1]]; $bytes=$utf.GetBytes((ConvertFrom-FixtureText $Matches[2]) + "`0") }
+                '^MULTISZ:(.*)$' { $kind=7; $bytes=$utf.GetBytes((ConvertFrom-FixtureText $Matches[1]) + "`0`0") }
                 '^DELETE$' { $name="**del.$name"; $kind=1; $bytes=[byte[]](0,0) }
                 '^DELETEALLVALUES$' { $name='**delvals.'; $kind=1; $bytes=[byte[]](0,0) }
                 '^EMPTY$' { $kind=0; $bytes=[byte[]]@() }
@@ -40,6 +47,11 @@ function Get-FixtureInf {
         "LockoutBadCount = $($script:sim.lockout)"
         'ResetLockoutCount = 30'
         'LockoutDuration = 30'
+        'NewGuestName = "{0}"' -f $script:sim.guest
+        '[Privilege Rights]'
+        foreach ($name in $script:sim.rights.Keys) {
+            if ($script:sim.rights[$name]) { "$name = $($script:sim.rights[$name])" }
+        }
         '[Registry Values]'
         if ($script:sim.lsa) {
             "MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel=4,$($script:sim.lsa)"
@@ -58,7 +70,10 @@ function Get-FixtureCsv {
 function Invoke-FixtureNative($Program,$Arguments) {
     $op = $Arguments[0]
     switch ($op) {
-        '/export' { [IO.File]::WriteAllLines($Arguments[2],[string[]](Get-FixtureInf),[Text.Encoding]::Unicode) }
+        '/export' {
+            $Arguments -join ' ' | Should -Match '/areas SECURITYPOLICY USER_RIGHTS /log'
+            [IO.File]::WriteAllLines($Arguments[2],[string[]](Get-FixtureInf),[Text.Encoding]::Unicode)
+        }
         '/backup' { [IO.File]::WriteAllLines($Arguments[1].Substring(6),[string[]](Get-FixtureCsv),[Text.Encoding]::Unicode) }
         '/restore' {
             $script:sim.audit = Read-AuditMap $Arguments[1].Substring(6)
@@ -90,6 +105,11 @@ function Invoke-FixtureNative($Program,$Arguments) {
                         $_.key -eq $data[$i+1] -and $_.name -eq $data[$i+2]
                     })) {
                         $script:sim.registry.Remove($data[$i+2])
+                    } elseif ($action -match '^(SZ|EXSZ|MULTISZ):(.*)$') {
+                        $kind = @{SZ='String';EXSZ='ExpandString';MULTISZ='MultiString'}[$Matches[1]]
+                        $value = ConvertFrom-FixtureText $Matches[2]
+                        if ($kind -eq 'MultiString') { $value = $value.Split([char]0,[StringSplitOptions]::RemoveEmptyEntries) }
+                        $script:sim.registry[$data[$i+2]] = [pscustomobject]@{Exists=$true; Kind=$kind; Value=$value}
                     } elseif ($action -match '^DWORD:(\d+)$') {
                         $script:sim.registry[$data[$i+2]] = [pscustomobject]@{
                             Exists=$true; Kind='DWord'; Value=[int]$Matches[1]
@@ -100,6 +120,8 @@ function Invoke-FixtureNative($Program,$Arguments) {
             } elseif ($op -eq '/s') {
                 $script:sim.inf = $lines
                 foreach ($line in $lines) {
+                    if ($line -match '^NewGuestName = "(.*)"$') { $script:sim.guest=$Matches[1] }
+                    if ($line -match '^(Se\w+) =\s*(.*)$') { $script:sim.rights[$Matches[1]]=$Matches[2] }
                     if ($line -match '^MinimumPasswordLength\s*=\s*(\d+)') { $script:sim.minimum=[int]$Matches[1] }
                     if ($line -match '^LockoutBadCount\s*=\s*(\d+)') { $script:sim.lockout=[int]$Matches[1] }
                     if ($line -match 'LmCompatibilityLevel\s*=\s*4,(\d+)') {

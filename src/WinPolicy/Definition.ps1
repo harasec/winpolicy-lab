@@ -1,52 +1,199 @@
 $script:guidPattern = '\{[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}'
 $script:lockoutKeys = @('LockoutBadCount','ResetLockoutCount','LockoutDuration')
 
+$script:identifier = '\A[A-Za-z0-9._-]+\z'
+$script:registryKey = '\A[a-z0-9_][a-z0-9_. ()-]*(\\[a-z0-9_][a-z0-9_. ()-]*)*\z'
+
+function Test-Integer {
+    param($Value)
+    $Value -is [int] -or $Value -is [long]
+}
+
+function Assert-PolicyValue {
+    param($Item, $Value)
+    $id = $Item.id
+    if ($Item.type -eq 'right' -or $Item.kind -eq 'MULTI_SZ') {
+        if ($Value -isnot [array]) { throw "Expected array for $id" }
+        $seen = @{}
+        foreach ($element in $Value) {
+            if ($element -isnot [string] -or !$element.Length -or $element -match '[\r\n\x00]') {
+                throw "Invalid list element for $id"
+            }
+            if ($Item.type -eq 'right') {
+                if ($element -cnotmatch $script:sidPattern -or $seen.ContainsKey($element)) {
+                    throw "Invalid or duplicate SID for $id"
+                }
+                $seen[$element] = $true
+            }
+        }
+    } elseif ($Item.kind -in 'SZ','EXPAND_SZ') {
+        if ($Value -isnot [string] -or $Value -match '[\r\n\x00]') { throw "Invalid string for $id" }
+    } elseif ($Item.section -eq 'System Access' -and $Item.value -is [string]) {
+        if ($Value -isnot [string] -or !$Value.Length -or $Value -match '["\r\n\x00]') {
+            throw "Invalid System Access string for $id"
+        }
+    } else {
+        if (!(Test-Integer $Value) -or $Value -lt 0 -or $Value -gt [int]::MaxValue) {
+            throw "Expected a nonnegative integer for $id"
+        }
+        if ($Item.type -eq 'audit' -and $Value -gt 3) { throw "Invalid audit value for $id" }
+    }
+}
+
+function Assert-Acceptance {
+    param($Item)
+    $rule = $Item.accept
+    $errorText = "Invalid accept for $($Item.id)"
+    if ($rule -isnot [pscustomobject]) { throw $errorText }
+    $fields = @($rule.PSObject.Properties.Name)
+    if ('min' -in $fields -or 'max' -in $fields) {
+        if (!(Test-Integer $Item.value)) { throw $errorText }
+        foreach ($field in $fields) {
+            if ($field -notin 'min','max' -or !(Test-Integer $rule.$field)) { throw $errorText }
+        }
+    } elseif ($fields.Count -ne 1) { throw $errorText }
+    elseif ('oneOf' -in $fields) {
+        if ($rule.oneOf -isnot [array]) { throw $errorText }
+        foreach ($candidate in $rule.oneOf) { Assert-PolicyValue $Item $candidate }
+    } elseif ('include' -in $fields) {
+        if ($Item.type -notin 'audit','right' -or $rule.include -isnot [bool] -or !$rule.include) {
+            throw $errorText
+        }
+    } elseif ('not' -in $fields) {
+        if ($Item.value -isnot [string] -or $rule.not -isnot [array]) { throw $errorText }
+        foreach ($excluded in $rule.not) {
+            if ($excluded -isnot [string]) { throw $errorText }
+        }
+    } else { throw $errorText }
+    # Checking the target also rules out reversed bounds.
+    if (!(Test-Acceptance $Item $Item.value)) { throw "Target does not satisfy accept for $($Item.id)" }
+}
+
+function Assert-PolicyItem {
+    param($Item)
+    $id = $Item.id
+    $fields = @($Item.PSObject.Properties.Name)
+    $allowed = @('id','description','type','ref','profiles','scope','value','accept')
+    if ('ref' -in $fields -and ($Item.ref -isnot [string] -or
+        $Item.ref -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9 ._-]*\z')) { throw "Invalid ref for $id" }
+    if ('profiles' -in $fields) {
+        if ($Item.profiles -isnot [array] -or !$Item.profiles.Count) { throw "Invalid profiles for $id" }
+        $seen = @{}
+        foreach ($label in $Item.profiles) {
+            if ($label -isnot [string] -or $label -cnotmatch $script:identifier -or $seen.ContainsKey($label)) {
+                throw "Invalid or duplicate profile for $id"
+            }
+            $seen[$label] = $true
+        }
+    }
+    if ($Item.type -isnot [string] -or $Item.type -notin 'registry','security','audit','right') {
+        throw "Unknown policy type for $id"
+    }
+    if ('scope' -in $fields -and ($Item.scope -isnot [string] -or $Item.scope -notin 'computer','user' -or
+        ($Item.scope -eq 'user' -and $Item.type -ne 'registry'))) { throw "Invalid scope for $id" }
+    if ($Item.type -eq 'audit') {
+        $allowed += 'guid'
+        if ($Item.guid -isnot [string] -or $Item.guid -notmatch ("\A" + $script:guidPattern + "\z")) {
+            throw "Invalid audit GUID for $id"
+        }
+    } else {
+        $allowed += 'name'
+        if ($Item.name -isnot [string] -or !$Item.name.Length -or $Item.name -match '[\r\n\x00]|\A\*\*') {
+            throw "Invalid name for $id"
+        }
+        if ($Item.type -eq 'right' -and $Item.name -notin $script:knownRights) { throw "Unknown right for $id" }
+        if ($Item.type -eq 'security') {
+            $allowed += 'section'
+            if ($Item.section -isnot [string] -or $Item.section -notin 'System Access','Registry Values') {
+                throw "Invalid section for $id"
+            }
+            if ($Item.name -notmatch '\A[a-z0-9_][a-z0-9_. -]*\z' -or $Item.name -ne $Item.name.Trim()) {
+                throw "Invalid security name for $id"
+            }
+        }
+    }
+    if ($Item.type -eq 'registry' -or ($Item.type -eq 'security' -and $Item.section -eq 'Registry Values')) {
+        $allowed += 'key','kind'
+        if ($Item.key -isnot [string] -or $Item.key -notmatch $script:registryKey -or $Item.key -match ' (\\|$)') {
+            throw "Invalid registry key for $id"
+        }
+        if ($Item.type -eq 'registry') {
+            $allowed += 'absent'
+            if ('absent' -in $fields -and $Item.absent -isnot [bool]) { throw "Invalid absent for $id" }
+        } elseif ('templateKind' -in $fields) {
+            $allowed += 'templateKind'
+            if ($Item.kind -ne 'SZ' -or $Item.templateKind -isnot [string] -or $Item.templateKind -ne 'MULTI_SZ') {
+                throw "Invalid templateKind for $id"
+            }
+        }
+        if ($Item.absent) {
+            if ('kind' -in $fields -or 'value' -in $fields -or 'accept' -in $fields) {
+                throw "Unexpected kind, value or accept for absent $id"
+            }
+        } elseif ($Item.kind -isnot [string] -or !$script:registryKinds.ContainsKey($Item.kind)) {
+            throw "Invalid registry kind for $id"
+        }
+    }
+    foreach ($field in $fields) {
+        if ($field -notin $allowed) { throw "Unexpected property '$field' for $id" }
+    }
+    if (!$Item.absent) { Assert-PolicyValue $Item $Item.value }
+    if ('accept' -in $fields) { Assert-Acceptance $Item }
+}
+
 function Read-Definition {
-    param([string]$Path)
+    param([string]$Path, [string[]]$Profile)
     $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
     if ($json -notmatch '^\s*\[') { throw 'Expected a JSON array of policies.' }
     $container = ConvertFrom-Json -InputObject ('{"items":' + $json + '}') -ErrorAction Stop
     $items = $container.items
     if (!$items.Count) { throw 'Empty policy definition.' }
     $ids = @{}
-    $targets = @{}
+    $profiles = @{}
     foreach ($item in $items) {
         $id = $item.id
-        if ($id -isnot [string] -or $id -notmatch '\A[a-z0-9_.-]+\z' -or
+        if ($item -isnot [pscustomobject] -or $id -isnot [string] -or $id -cnotmatch $script:identifier -or
             $item.description -isnot [string] -or !$item.description.Trim()) {
             throw 'Invalid policy id or description.'
         }
         if ($ids.ContainsKey($id)) { throw "Duplicate policy id: $id" }
         $ids[$id] = $true
-        if (($item.value -isnot [int] -and $item.value -isnot [long]) -or
-            $item.value -lt 0 -or $item.value -gt [int]::MaxValue) {
-            throw "Expected a nonnegative integer for $id"
-        }
-        if ($item.type -isnot [string] -or $item.type -notin 'registry','security','audit') {
-            throw "Unknown policy type for $id"
-        }
-        if ($item.type -eq 'audit') {
-            if ($item.guid -isnot [string] -or $item.guid -notmatch ("\A" + $script:guidPattern + "\z")) {
-                throw "Invalid audit GUID for $id"
-            }
-            if ($item.value -gt 3) { throw "Invalid audit value for $id" }
-            $target = $item.guid
-        } else {
-            if ($item.name -isnot [string] -or $item.name -notmatch '\A[a-z0-9_][a-z0-9_. -]*\z' -or
-                $item.name -ne $item.name.Trim()) { throw "Invalid name for $id" }
-            if ($item.type -eq 'security' -and ($item.section -isnot [string] -or
-                $item.section -notin 'System Access','Registry Values')) { throw "Invalid section for $id" }
-            if ($item.type -eq 'security' -and $item.section -eq 'System Access') {
-                $target = $item.name
-            } else {
-                if ($item.kind -isnot [string] -or $item.kind -ne 'DWORD' -or
-                    $item.key -isnot [string] -or $item.key -notmatch '\A[a-z0-9_][a-z0-9_. ()-]*(\\[a-z0-9_][a-z0-9_. ()-]*)*\z' -or
-                    $item.key -match ' (\\|$)') { throw "Invalid DWORD registry target for $id" }
-                $target = "$($item.key)\$($item.name)"
-            }
-        }
-        if ($targets.ContainsKey($target)) { throw "Duplicate target: $target" }
-        $targets[$target] = $true
+        Assert-PolicyItem $item
+        foreach ($label in $item.profiles) { $profiles[$label] = $true }
     }
+    foreach ($label in $Profile) {
+        if (!$profiles.ContainsKey($label)) { throw "Unknown profile: $label" }
+    }
+    $targets = @{}
+    foreach ($item in $items) {
+        if ($Profile.Count -and !($item.profiles | Where-Object { $_ -in $Profile })) { continue }
+        # A value name may itself contain a path separator.
+        if ($item.key) {
+            $scope = 'computer'
+            if ($item.scope) { $scope = $item.scope }
+            $target = ($scope,$item.key,$item.name) -join "`0"
+        } elseif ($item.guid) { $target = $item.guid }
+        else { $target = "$($item.type)/$($item.name)" }
+        if ($targets.ContainsKey($target)) {
+            $message = "Duplicate target: $($targets[$target]) and $($item.id)."
+            if (!$Profile.Count) { $message += ' Specify -Profile to select a subset.' }
+            throw $message
+        }
+        $targets[$target] = $item.id
+        $item
+    }
+}
+
+function Get-SelectedPolicy {
+    param($Path, [string[]]$Profile, [switch]$Effective)
+    $items = @(Read-Definition $Path -Profile $Profile)
+    if (!$Effective) {
+        $users = @($items | Where-Object scope -eq user)
+        if ($users.Count) {
+            Write-Warning "Skipping user policies without Test -Effective: $($users.id -join ', ')"
+            $items = @($items | Where-Object { $_.scope -ne 'user' })
+        }
+    }
+    if (!$items.Count) { throw 'No applicable policies.' }
     $items
 }

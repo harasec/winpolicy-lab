@@ -55,8 +55,11 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                     else { "$($row.Type) $($row.Size) $([BitConverter]::ToString($row.Data))" }
                     "pol $key $($row.Name.ToUpperInvariant()) $data"
                 }
+                foreach ($name in $security.Rights.Keys) {
+                    foreach ($sid in $security.Rights[$name]) { "right $name $sid" }
+                }
                 foreach ($item in $items) {
-                    if ($item.type -eq 'audit') { continue }
+                    if ($item.type -in 'audit','right') { continue }
                     if ($item.section -eq 'System Access') { $value = $security[$item.name] }
                     else { $value = $state.Raw[$item.id] | Select-Object Exists,Kind,Value | ConvertTo-Json -Compress }
                     "raw $($item.id) $value"
@@ -123,6 +126,37 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             Assert-Applied @(Test-LocalPolicy $definition) 10
             $updated = @(Get-Observation 'updated' $definition)
             Assert-Lines ($before -match '^other ') ($updated -match '^other ')
+        }
+        Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
+    It 'round trips typed settings and compares every right across refreshes' {
+        $fixture = "$root/tests/Integration/types.json"
+        $initial = @(Test-LocalPolicy $fixture)
+        foreach ($row in $initial | Where-Object Type -eq right) {
+            if ($row.Id -eq 'empty') { $row.Actual | Should -BeNullOrEmpty }
+            foreach ($sid in $row.Actual) { $sid | Should -Be 'S-1-5-32-546' }
+        }
+        $obsolete = & $module { param($Path) Read-Definition $Path | Where-Object id -eq obsolete } $fixture
+        $original = & $module { param($Item) Read-RawValue $Item } $obsolete
+        # Seed a live value so DELETE must run even on a clean machine.
+        Invoke-WithCleanup {
+            & $module {
+                param($Item)
+                Write-RawValue $Item @{Exists=$true;Kind='String';Value='old'}
+            } $obsolete
+            $before = @(Get-Observation 'before' $fixture)
+            Assert-RoundTrip $before $fixture {
+                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 12
+                Assert-Applied @(Test-LocalPolicy $fixture) 12
+                Assert-Applied @(Test-LocalPolicy $fixture -Effective) 12
+                & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
+                Assert-Applied @(Test-LocalPolicy $fixture) 12
+                $updated = @(Get-Observation 'updated' $fixture)
+                ($updated -match ' \*\*DEL\.OBSOLETE delete$') | Should -Not -BeNullOrEmpty
+            }
+        } {
+            & $module { param($Item,$Raw) Write-RawValue $Item $Raw } $obsolete $original
         }
         Remove-Item -LiteralPath $run -Recurse -Force
     }

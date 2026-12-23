@@ -4,7 +4,9 @@ param(
     [string]$DefinitionPath,
     [string]$BackupPath,
     [string]$LgpoPath,
-    [switch]$Force
+    [switch]$Force,
+    [string[]]$Profile,
+    [switch]$Effective
 )
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File.
@@ -14,9 +16,17 @@ try {
     if ($PSBoundParameters.ContainsKey('Force') -and $Action -ne 'Restore') {
         throw '-Force is only valid for Restore.'
     }
+    if ($PSBoundParameters.ContainsKey('Effective') -and $Action -ne 'Test') {
+        throw '-Effective is only valid for Test.'
+    }
+    $selection = @{}
+    if ($PSBoundParameters.ContainsKey('Profile')) {
+        if ($Action -eq 'Restore') { throw '-Profile is not valid for Restore.' }
+        $selection.Profile = @($Profile -split ',')
+    }
     Import-Module "$PSScriptRoot/src/WinPolicy/WinPolicy.psd1" -Force
     if ($Action -eq 'Test') {
-        $rows = @(Test-LocalPolicy -DefinitionPath $DefinitionPath)
+        $rows = @(Test-LocalPolicy -DefinitionPath $DefinitionPath @selection -Effective:$Effective)
         $rows
         if ($rows | Where-Object { !$_.InDesiredState }) { exit 2 }
     } else {
@@ -24,7 +34,7 @@ try {
         $options = @{BackupPath=$BackupPath; LgpoPath=$LgpoPath; WhatIf=$WhatIfPreference}
         if ($PSBoundParameters.ContainsKey('Confirm')) { $options.Confirm = $PSBoundParameters['Confirm'] }
         if ($Action -eq 'Apply') {
-            Set-LocalPolicy -DefinitionPath $DefinitionPath @options
+            Set-LocalPolicy -DefinitionPath $DefinitionPath @selection @options
         } else {
             Restore-LocalPolicy @options -Force:$Force
         }

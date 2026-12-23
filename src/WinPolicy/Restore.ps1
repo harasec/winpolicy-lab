@@ -65,6 +65,7 @@ function Read-PolicyBackup {
 function Get-RestorePlan {
     param($Backup, $Exe, $Temp, [switch]$Force)
     $items = @(Read-Definition "$Backup/definition.json")
+    if ($items.scope -contains 'user') { throw 'Cannot restore user policies.' }
     $state = Import-Clixml -LiteralPath "$Backup/state.xml"
     $identity = Get-MachineIdentity
     if (!$state.Identity -or $state.Identity.MachineGuid -ne $identity.MachineGuid -or
@@ -74,7 +75,7 @@ function Get-RestorePlan {
     $changed = @($items | Where-Object { $_.id -in $state.Changed })
     if (!$changed.Count -or $changed.Count -ne $state.Changed.Count) { throw 'Invalid backup item list.' }
     $registry = @($changed | Where-Object type -eq registry)
-    $security = @($changed | Where-Object type -eq security)
+    $security = @($changed | Where-Object { $_.type -in 'security','right' })
     $keys = @($registry | ForEach-Object { $_.key } | Sort-Object -Unique)
     $restoreAudit = $changed.type -contains 'audit'
     $names = @()
@@ -147,10 +148,14 @@ function Confirm-Restoration {
         if (!(Test-RawEquality (Read-RawValue $item) $expected)) { $differences += $item.id }
     }
     $security = Get-CompleteSecurity $current.Security $Plan.SecurityItems
-    foreach ($line in $Plan.Inf) {
-        if ($line -match '^([A-Za-z0-9_]+) = (-?\d+)$' -and $security[$Matches[1]] -ne $Matches[2]) {
-            $differences += $Matches[1]
-        }
+    $system = @($Plan.SecurityItems | Where-Object section -eq 'System Access')
+    foreach ($name in Get-RestoredSystemName $system) {
+        if ($security[$name] -cne $Plan.Security[$name]) { $differences += $name }
+    }
+    foreach ($item in $Plan.SecurityItems | Where-Object type -eq right) {
+        $expected = @(Get-RightAssignment $Plan.Security $item.name)
+        $actual = @(Get-RightAssignment $security $item.name)
+        if (!(Test-PolicyEquality $actual $expected)) { $differences += $item.name }
     }
     if ($Plan.RestoreAudit) {
         foreach ($guid in $Plan.Audit.Keys) {
@@ -184,7 +189,7 @@ function Invoke-RestorePlan {
         Write-UnicodePolicy $textPath $text
         Invoke-Lgpo $Exe @('/t',$textPath) | Out-Null
     }
-    if ($Plan.Inf.Count -and ($Plan.Inf -match '^(?:MACHINE\\|[A-Za-z0-9_]+ = )')) {
+    if ($Plan.Inf.Count -and ($Plan.Inf -match '^(?:MACHINE\\|[^=]+ =)')) {
         $infPath = Join-Path $Temp 'restore.inf'
         Write-UnicodePolicy $infPath $Plan.Inf
         Invoke-Lgpo $Exe @('/s',$infPath) | Out-Null

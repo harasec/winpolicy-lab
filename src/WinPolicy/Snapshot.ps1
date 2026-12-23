@@ -20,41 +20,53 @@ function Export-EffectivePolicy {
     $security = Join-Path $Path 'security.inf'
     $audit = Join-Path $Path 'effective.csv'
     $log = Join-Path $Path 'export.log'
-    Invoke-Native secedit.exe @('/export','/cfg',$security,'/areas','SECURITYPOLICY','/log',$log,'/quiet') | Out-Null
+    Invoke-Native secedit.exe @('/export','/cfg',$security,'/areas','SECURITYPOLICY','USER_RIGHTS','/log',$log,'/quiet') | Out-Null
     Invoke-Native auditpol.exe @('/backup',"/file:$audit") | Out-Null
     [pscustomobject]@{Security=(Read-Security $security); Audit=(Read-AuditMap $audit)}
 }
 
 function Get-PolicyResult {
-    param($Items)
+    param($Items, [switch]$Effective)
     $temp = New-WorkDirectory
     try {
-        $effective = Export-EffectivePolicy $temp
+        $export = Export-EffectivePolicy $temp
         $keys = @($Items | Where-Object type -eq registry | ForEach-Object { $_.key })
-        if ($keys.Count) {
+        if (!$Effective -and $keys.Count) {
             $pol = Join-Path (Get-PolicyRoot) $script:localFiles['registry.pol']
             $records = @(Read-RegistryPol $pol $keys)
         }
+        if ($Items.scope -contains 'user') {
+            $hives = @(Get-UserHiveName | Where-Object { $_ -match '\AS-1-(5-21|12-1)(-[0-9]+)+\z' })
+        }
         foreach ($item in $Items) {
             $policyValue = $null
-            $valid = $true
             $actual = $null
-            if ($item.type -eq 'audit') {
-                $actual = $effective.Audit[$item.guid]
-            } elseif ($item.type -eq 'security' -and $item.section -eq 'System Access') {
-                if ($effective.Security.ContainsKey($item.name)) { $actual = [int]$effective.Security[$item.name] }
-            } else {
+            if ($item.scope -eq 'user') {
+                $result = Get-UserRegistryResult $item $hives
+                $actual = $result.Actual
+                $valid = $result.Valid
+            } elseif ($item.key) {
                 $raw = Read-RawValue $item
-                $valid = $raw.Exists -and $raw.Kind -eq 'DWord'
                 $actual = $raw.Value
-                if ($item.type -eq 'registry') {
-                    $policyValue = Get-PolicyDword $records $item
-                    $valid = $valid -and $null -ne $policyValue -and $policyValue -eq $item.value
+                $valid = Test-RegistryState $item $raw
+                if ($item.type -eq 'registry' -and !$Effective) {
+                    $policy = Get-PolicyState $records $item
+                    $policyValue = $policy.Value
+                    $valid = $valid -and (Test-RegistryState $item $policy)
                 }
+            } else {
+                if ($item.type -eq 'audit') { $actual = $export.Audit[$item.guid] }
+                elseif ($item.type -eq 'right') { $actual = @(Get-RightAssignment $export.Security $item.name) }
+                else {
+                    $text = $export.Security[$item.name]
+                    if ($text -match '\A"([^"]*)"\z') { $actual = $Matches[1] }
+                    elseif ($text -match '\A-?[0-9]+\z') { $actual = [int]$text }
+                }
+                $valid = Test-Acceptance $item $actual
             }
             [pscustomobject]@{
-                Id=$item.id; Type=$item.type; Desired=$item.value; Actual=$actual; PolicyValue=$policyValue
-                InDesiredState=($valid -and $null -ne $actual -and $actual -eq $item.value)
+                Id=$item.id; Ref=$item.ref; Type=$item.type; Desired=$item.value; Actual=$actual
+                PolicyValue=$policyValue; InDesiredState=$valid
             }
         }
     } finally { Remove-WorkDirectory $temp }
@@ -95,7 +107,7 @@ function Save-Snapshot {
             throw "Missing audit GUID: $($item.guid)"
         }
     }
-    $security = @($Items | Where-Object { $_.type -eq 'security' -and $_.id -in $Changed })
+    $security = @($Items | Where-Object { $_.type -in 'security','right' -and $_.id -in $Changed })
     $complete = Get-CompleteSecurity $effective.Security $security
     Get-SecurityTemplate $security $complete | Out-Null
     $intervals = @{LockoutDuration=$complete.LockoutDuration; ResetLockoutCount=$complete.ResetLockoutCount}

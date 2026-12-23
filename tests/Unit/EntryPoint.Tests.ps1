@@ -6,13 +6,16 @@ Describe 'Invoke-WinPolicy' {
         [void][IO.Directory]::CreateDirectory($folder)
         Set-Content "$folder/WinPolicy.psd1" "@{RootModule='Stub.psm1';ModuleVersion='1.0'}"
         Set-Content "$folder/Stub.psm1" @'
-function Test-LocalPolicy($DefinitionPath) {
+function Test-LocalPolicy($DefinitionPath,$Profile,[switch]$Effective) {
+    if ($DefinitionPath -eq 'profiles') {
+        return [pscustomobject]@{InDesiredState=($Effective -and ($Profile -join '/') -eq 'A/B')}
+    }
     if ($DefinitionPath -eq 'error') { throw 'test error' }
     [pscustomobject]@{InDesiredState=($DefinitionPath -eq 'match')}
 }
 function Set-LocalPolicy {
     [CmdletBinding(SupportsShouldProcess)]
-    param($DefinitionPath,$BackupPath,$LgpoPath)
+    param($DefinitionPath,$BackupPath,$LgpoPath,$Profile)
     if ($BackupPath -eq 'record') { Set-Content "$PSScriptRoot/received.txt" $DefinitionPath,$LgpoPath }
     $PSBoundParameters
 }
@@ -47,6 +50,20 @@ function Restore-LocalPolicy {
         $received = @(Get-Content "$folder/received.txt")
         $received.Count | Should -Be 2
         foreach ($path in $received) { Test-Path -LiteralPath $path -PathType Leaf | Should -BeTrue }
+    }
+    It 'splits profiles under File and forwards Effective only for Test' {
+        $program = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        & $program -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $entry -Action Test `
+            -DefinitionPath profiles -Profile 'A,B' -Effective | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $options = & $entry -Action Apply -BackupPath save -Profile 'A,B','C'
+        $options.Profile -join '/' | Should -Be 'A/B/C'
+        foreach ($action in 'Apply','Restore') {
+            & $entry -Action $action -BackupPath save -Effective 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+        & $entry -Action Restore -BackupPath save -Profile A 2>$null
+        $LASTEXITCODE | Should -Be 1
     }
     It 'accepts Force only for Restore' {
         $options = & $entry -Action Restore -BackupPath save -Force

@@ -105,12 +105,14 @@ function Get-PolicyRecord {
     $last
 }
 
-function Get-PolicyDword {
-    param($Records,$Item)
-    $row = Get-PolicyRecord $Records $Item
-    if ($row -and !$row.Name.StartsWith('**') -and $row.Type -eq 4 -and $row.Size -eq 4) {
-        [BitConverter]::ToUInt32($row.Data,0)
-    }
+function Get-PolicyState {
+    param($Records, $Item)
+    $record = Get-PolicyRecord $Records $Item
+    if (!$record -or $record.Name.StartsWith('**')) { return @{Exists=$false} }
+    if ($record.Type -notin 1,2,4,7) { return @{Exists=$true} }
+    # Do not let malformed data compare equal after decoding.
+    $null = ConvertTo-LgpoValue $record
+    Get-PolicyRawValue $record
 }
 
 function Get-PolicyRawValue {
