@@ -102,6 +102,11 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         $blocks = @(
             "Computer`r`n$key`r`nTarget`r`nDWORD:2"
             "Computer`r`n$key`r`nText`r`nSZ:$jp"
+            "Computer`r`n$key`r`nPath`r`nSZ:C:\\new"
+            "Computer`r`n$key`r`nExpanded`r`nEXSZ:%SystemRoot%\\Temp"
+            "Computer`r`n$key`r`nBytes`r`nBINARY:00,0A,5D,FF"
+            "Computer`r`n$key`r`n(Default)`r`nSZ:base"
+            "Computer`r`n$key\Unused`r`n*`r`nDELETEALLVALUES"
             "Computer`r`n$key\Child`r`nList`r`nMULTISZ:one\0two"
             "Computer`r`n$key\Child`r`nLarge`r`nQWORD:0x100000001"
             "Computer`r`n$key\Child`r`nSmall`r`nDWORD:42"
@@ -111,17 +116,22 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             Invoke-SeedText ($blocks -join "`r`n`r`n")
             $before = @(Get-Observation 'seed-before' $fixture)
             $records = @($before -match '^pol ')
-            if ($records.Count -ne 6 -or !($records -match ' \*\*DEL\.OLD ') -or
+            if ($records.Count -ne $blocks.Count -or !($records -match ' \*\*DEL\.OLD ') -or
                 !($records -match ' TEXT 1 8 E5-65-2C-67-9E-8A-00-00$') -or
+                !($records -match ' PATH 1 14 43-00-3A-00-5C-00-6E-00-65-00-77-00-00-00$') -or
+                !($records -match ' EXPANDED 2 ') -or !($records -match ' BYTES 3 4 00-0A-5D-FF$') -or
+                !($records -match '  1 10 62-00-61-00-73-00-65-00-00-00$') -or
+                !($records -match ' \*\*DELVALS\. ') -or
                 !($records -match ' LIST 7 ') -or !($records -match ' LARGE 11 ') -or
                 !($records -match ' SMALL 4 ') -or !($records -match ' TARGET 4 4 02-00-00-00$')) {
                 throw "Unexpected seed records:`n$($records -join "`n")"
             }
+            $applied = @(Set-LocalPolicy $fixture $save $exe)
             try {
-                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 1
+                Assert-Applied $applied 1
                 Test-Path "$save/state.xml" | Should -BeTrue
             } finally {
-                if (Test-Path "$save/state.xml") { Restore-LocalPolicy $save $exe }
+                Restore-LocalPolicy $save $exe
             }
             Assert-Restored $before 'seed-after' $fixture
             Restore-LocalPolicy $save $exe

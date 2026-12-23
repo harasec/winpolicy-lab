@@ -75,7 +75,7 @@ function Get-RestorePlan {
     if ($keys.Count) {
         try {
             $records = @(Read-RegistryPol "$Backup/registry.pol" $keys)
-            $entries = @(Get-PolicyEntry "$Backup/registry.pol" $keys $Exe)
+            $entries = @(ConvertTo-LgpoEntry $records)
             Confirm-PolicyConversion $entries $records $Exe $Temp
         } catch {
             throw "Cannot restore keys [$($keys -join ', ')] from backup $Backup. $_"

@@ -16,6 +16,12 @@ function Read-PolString {
     [Text.UnicodeEncoding]::new($false,$false,$true).GetString($Bytes,$start,$length)
 }
 
+function Format-PolicyRecordName {
+    param([string]$Key, [string]$Name)
+    if (!$Name.Length) { $Name = '(Default)' }
+    "$Key\$Name".Replace("`r",'\r').Replace("`n",'\n')
+}
+
 function Read-RegistryPol {
     param([string]$Path, [string[]]$Keys)
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return }
@@ -34,9 +40,13 @@ function Read-RegistryPol {
             if ($reader.ReadUInt16() -ne 59) { throw 'Expected semicolon after type.' }
             $size = $reader.ReadUInt32()
             if ($reader.ReadUInt16() -ne 59) { throw 'Expected semicolon after size.' }
-            if ($size -gt ($bytes.Length - $reader.BaseStream.Position - 2)) { throw 'Invalid data size.' }
+            if ($size -gt ($bytes.Length - $reader.BaseStream.Position - 2)) {
+                throw "Invalid data size for '$(Format-PolicyRecordName $key $name)'."
+            }
             $data = $reader.ReadBytes($size)
-            if ($reader.ReadUInt16() -ne 93) { throw 'Expected closing bracket.' }
+            if ($reader.ReadUInt16() -ne 93) {
+                throw "Expected closing bracket for '$(Format-PolicyRecordName $key $name)'."
+            }
             if ($null -eq $Keys -or (Test-PolicyKey $key $Keys)) {
                 [pscustomobject]@{Key=$key; Name=$name; Type=$type; Size=$size; Data=$data}
             }

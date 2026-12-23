@@ -95,16 +95,62 @@ function Get-SecurityTemplate {
     }
 }
 
-function Get-PolicyEntry {
-    param($Path, $Keys, $Exe)
-    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return }
-    $source = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-    $lines = @(Invoke-Lgpo $Exe @('/parse','/m',$source) | Where-Object { $_ -notmatch '^\s*(;|$)' })
-    if ($lines.Count % 4) { throw 'Incomplete LGPO text.' }
-    for ($i=0; $i -lt $lines.Count; $i+=4) {
-        if ($lines[$i] -ne 'Computer') { throw 'Unexpected LGPO text scope.' }
-        $pathKey = $lines[$i+1]
-        if (Test-PolicyKey $pathKey $Keys) { $lines[$i..($i+3)] -join "`r`n" }
+function ConvertTo-LgpoValue {
+    param($Record)
+    $data = $Record.Data
+    switch ($Record.Type) {
+        4 {
+            if ($data.Length -ne 4) { throw 'Expected a 4-byte DWORD.' }
+            return 'DWORD:' + [BitConverter]::ToUInt32($data,0)
+        }
+        11 {
+            if ($data.Length -ne 8) { throw 'Expected an 8-byte QWORD.' }
+            return 'QWORD:' + [BitConverter]::ToUInt64($data,0)
+        }
+        3 { return 'BINARY:' + [BitConverter]::ToString($data).Replace('-',',') }
+        1 { $prefix = 'SZ:' }
+        2 { $prefix = 'EXSZ:' }
+        7 { $prefix = 'MULTISZ:' }
+        default { throw "Unsupported registry type $($Record.Type)." }
+    }
+
+    $text = [Text.UnicodeEncoding]::new($false,$false,$true).GetString($data)
+    $terminator = if ($Record.Type -eq 7) { "`0`0" } else { "`0" }
+    if (!$text.EndsWith($terminator,[StringComparison]::Ordinal)) { throw 'Missing string terminator.' }
+    $value = $text.Substring(0,$text.Length - $terminator.Length)
+    if ($Record.Type -eq 7) {
+        if ($value -match '\A\x00|\x00\x00|\x00\z') { throw 'Empty MULTISZ element.' }
+    } elseif ($value.Contains("`0")) { throw 'Embedded string terminator.' }
+
+    # Escape literal backslashes before inserting escapes and MULTISZ separators.
+    return $prefix + $value.Replace('\','\\').Replace("`r",'\r').Replace("`n",'\n').Replace("`0",'\0')
+}
+
+function ConvertTo-LgpoEntry {
+    param($Records)
+    foreach ($row in $Records) {
+        $key = $row.Key
+        $name = $row.Name
+        if (!$name.Length) { $name = '(Default)' }
+        try {
+            if ($key -match '[\r\n]' -or $name -match '[\r\n]') { throw 'Line break in key or value name.' }
+            if ($row.Size -ne $row.Data.Length) { throw 'Invalid data size.' }
+            if ($name -match '^\*\*del\.(.+)$') {
+                $name = $Matches[1]
+                $action = 'DELETE'
+            } elseif ($name.Equals('**delvals.',[StringComparison]::OrdinalIgnoreCase)) {
+                $name = '*'
+                $action = 'DELETEALLVALUES'
+            } elseif ($name.StartsWith('**',[StringComparison]::Ordinal)) {
+                throw 'Unsupported registry directive.'
+            } else {
+                $action = ConvertTo-LgpoValue $row
+            }
+            "Computer`r`n$key`r`n$name`r`n$action"
+        } catch {
+            $target = Format-PolicyRecordName $key $row.Name
+            throw "Cannot convert registry.pol record '$target': $_"
+        }
     }
 }
 

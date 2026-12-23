@@ -122,10 +122,13 @@ InModuleScope WinPolicy {
             $entry = $script:items[0]
             Write-FixtureDefinition @($entry)
             $script:sim.registry.EnableMulticast = [pscustomobject]@{Exists=$true; Kind='DWord'; Value=1}
-            $script:sim.parsed = @('Computer',$entry.key,$entry.name,'DWORD:1',
-              'Computer',($entry.key+'\child'),'other','SZ:saved',
-              'Computer',($entry.key+'2'),'ignore','SZ:ignore')
-            Write-FixturePol "$script:dir/Machine/registry.pol" $script:sim.parsed
+            $jp = [string][char]0x65e5 + [char]0x672c
+            Write-FixturePol "$script:dir/Machine/registry.pol" @(
+                'Computer',$entry.key,$entry.name,'DWORD:1'
+                'Computer',($entry.key+'\child'),'other',"SZ:$jp"
+                'Computer',$entry.key,'old','DELETE'
+                'Computer',($entry.key+'2'),'ignore','SZ:ignore'
+            )
             Set-Content "$script:dir/gpt.ini" 'original'
             Set-LocalPolicy -DefinitionPath $script:def @options
             $script:sim.calls -join ',' | Should -Be '/t,refresh'
@@ -133,7 +136,8 @@ InModuleScope WinPolicy {
             Restore-LocalPolicy @options
             $script:sim.text[2] | Should -Be '*'
             $script:sim.text[3] | Should -Be 'CLEAR'
-            $script:sim.text | Should -Contain 'SZ:saved'
+            $script:sim.text | Should -Contain "SZ:$jp"
+            $script:sim.text | Should -Contain 'DELETE'
             $script:sim.text | Should -Not -Contain 'SZ:ignore'
             Get-Content "$script:dir/gpt.ini" | Should -Be 'modified'
             Should -Invoke Write-RawValue -Times 0
@@ -142,8 +146,7 @@ InModuleScope WinPolicy {
             $entry = $script:items[0]
             Write-FixtureDefinition @($entry)
             $script:sim.registry.EnableMulticast = [pscustomobject]@{Exists=$true; Kind='DWord'; Value=2}
-            $script:sim.parsed = @('Computer',$entry.key,$entry.name,'DWORD:1')
-            Write-FixturePol "$script:dir/Machine/registry.pol" $script:sim.parsed
+            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$entry.key,$entry.name,'DWORD:1')
             Set-LocalPolicy -DefinitionPath $script:def @options
             { Restore-LocalPolicy @options } | Should -Throw '*verification*'
             Should -Invoke Write-RawValue -Times 0
@@ -194,14 +197,6 @@ InModuleScope WinPolicy {
             Set-Content $script:def ($json -replace '0CCE9215','0CCE922B') -Encoding UTF8
             { Test-LocalPolicy $script:def } | Should -Throw '*Duplicate target*'
             Should -Invoke Invoke-Native -Times 0
-        }
-        It 'refuses malformed LGPO output' {
-            $path = "$script:dir/registry.pol"
-            Set-Content $path 'stub'
-            $script:sim.parsed = @('Computer')
-            { Get-PolicyEntry $path @('Software') $script:exe } | Should -Throw '*Incomplete*'
-            $script:sim.parsed = @('User','Software','Value','DELETE')
-            { Get-PolicyEntry $path @('Software') $script:exe } | Should -Throw '*scope*'
         }
         It 'keeps policy intact when an export fails' {
             Mock Invoke-Native { throw 'export failed' } -ParameterFilter { $Arguments[0] -eq '/export' }
@@ -268,7 +263,9 @@ InModuleScope WinPolicy {
         }
         It 'blocks both apply and restore before any mutation on a lossy text conversion' {
             $item = $script:items[0]
-            $script:sim.parsed = @('Computer',$item.key,'extra','SZ:lost')
+            Mock Invoke-Native {
+                Write-FixturePol $Arguments[3] @('Computer',$script:items[0].key,'extra','SZ:lost')
+            } -ParameterFilter { $Arguments[0] -eq '/r' }
             Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$item.key,'extra','SZ:original')
             { Set-LocalPolicy $script:def @options } | Should -Throw '*DNSClient*save*extra*'
             { Restore-LocalPolicy @options } | Should -Throw '*DNSClient*save*extra*'
@@ -276,17 +273,20 @@ InModuleScope WinPolicy {
             Should -Invoke Invoke-Native -Times 0 -ParameterFilter { $Arguments[0] -in '/t','/s','/ac','/force','/restore' }
             Should -Invoke Write-RawValue -Times 0
         }
-        It 'detects a missing parsed record without invoking /r for empty text' {
+        It 'rejects unsupported records before conversion or policy changes' {
             $item = $script:items[0]
-            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$item.key,'old','DELETE')
-            { Set-LocalPolicy $script:def @options } | Should -Throw '*DNSClient*save*'
-            Should -Invoke Invoke-Native -Times 0 -ParameterFilter { $Arguments[0] -in '/r','/t','/s','/ac' }
+            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$item.key,'extra','EMPTY')
+            { Set-LocalPolicy $script:def @options } | Should -Throw '*DNSClient*save*extra*'
+            { Restore-LocalPolicy @options } | Should -Throw '*DNSClient*save*extra*'
+            Should -Invoke Invoke-Native -Times 0 -ParameterFilter {
+                $Arguments[0] -in '/r','/t','/s','/ac','/force','/restore'
+            }
+            Should -Invoke Write-RawValue -Times 0
         }
-        It 'detects a mismatched binary record after restore even when /parse would agree' {
+        It 'detects a mismatched binary record after restore' {
             $item = $script:items[0]
             Write-FixtureDefinition @($item)
-            $script:sim.parsed = @('Computer',$item.key,'extra','SZ:saved')
-            Write-FixturePol "$script:dir/Machine/registry.pol" $script:sim.parsed
+            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$item.key,'extra','SZ:saved')
             Set-LocalPolicy $script:def @options
             Mock Invoke-Native { } -ParameterFilter { $Arguments[0] -eq '/t' }
             { Restore-LocalPolicy @options } | Should -Throw '*verification*registry.pol*'

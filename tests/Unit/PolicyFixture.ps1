@@ -62,7 +62,6 @@ function Invoke-FixtureNative($Program,$Arguments) {
         '/restore' {
             $script:sim.audit = Read-AuditMap $Arguments[1].Substring(6)
         }
-        '/parse' { $script:sim.parsed }
         '/r' {
             $Arguments[2] | Should -Be '/w'
             $inputLines = @(Get-Content -LiteralPath $Arguments[1] -Encoding Unicode | Where-Object { $_ })
