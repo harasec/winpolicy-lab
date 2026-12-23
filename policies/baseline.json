@@ -1,0 +1,47 @@
+[
+  {
+    "id": "disable-llmnr", "description": "LLMNR による名前解決を無効にする",
+    "type": "registry", "key": "Software\\Policies\\Microsoft\\Windows NT\\DNSClient",
+    "name": "EnableMulticast", "kind": "DWORD", "value": 0
+  },
+  {
+    "id": "disable-autoplay", "description": "すべてのドライブの自動再生を無効にする",
+    "type": "registry", "key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+    "name": "NoDriveTypeAutoRun", "kind": "DWORD", "value": 255
+  },
+  {
+    "id": "script-block-logging", "description": "PowerShell のスクリプトブロックを記録する",
+    "type": "registry", "key": "Software\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging",
+    "name": "EnableScriptBlockLogging", "kind": "DWORD", "value": 1
+  },
+  {
+    "id": "security-log-size", "description": "Security ログの最大サイズを 196608 KB にする",
+    "type": "registry", "key": "Software\\Policies\\Microsoft\\Windows\\EventLog\\Security",
+    "name": "MaxSize", "kind": "DWORD", "value": 196608
+  },
+  {
+    "id": "password-length", "description": "パスワードの最小文字数を 14 にする",
+    "type": "security", "section": "System Access", "name": "MinimumPasswordLength", "value": 14
+  },
+  {
+    "id": "lockout-threshold", "description": "ログオンに 5 回失敗するとアカウントをロックする",
+    "type": "security", "section": "System Access", "name": "LockoutBadCount", "value": 5
+  },
+  {
+    "id": "lm-compatibility", "description": "NTLMv2 応答のみを送信し、LM と NTLM を拒否する",
+    "type": "security", "section": "Registry Values", "key": "System\\CurrentControlSet\\Control\\Lsa",
+    "name": "LmCompatibilityLevel", "kind": "DWORD", "value": 5
+  },
+  {
+    "id": "process-creation", "description": "プロセス作成の成功を監査する",
+    "type": "audit", "guid": "{0CCE922B-69AE-11D9-BED3-505054503030}", "value": 1
+  },
+  {
+    "id": "logon", "description": "ログオンの成功と失敗を監査する",
+    "type": "audit", "guid": "{0CCE9215-69AE-11D9-BED3-505054503030}", "value": 3
+  },
+  {
+    "id": "account-lockout", "description": "アカウントロックアウトの失敗を監査する",
+    "type": "audit", "guid": "{0CCE9217-69AE-11D9-BED3-505054503030}", "value": 2
+  }
+]

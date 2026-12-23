@@ -1,0 +1,132 @@
+$skip = $env:OS -ne 'Windows_NT' -or $env:WINPOLICY_INTEGRATION -ne '1'
+Describe 'Windows Server local policy round trip' -Skip:$skip {
+    BeforeAll {
+        $root = (Resolve-Path "$PSScriptRoot/../..").Path
+        $module = Import-Module "$root/src/WinPolicy/WinPolicy.psd1" -Force -PassThru
+        $definition = "$root/policies/baseline.json"
+        $exe = "$root/tools/bin/LGPO.exe"
+
+        function Assert-Lines([string[]]$Expected, [string[]]$Actual) {
+            $diff = @(Compare-Object (@('start') + $Expected) (@('start') + $Actual) -CaseSensitive)
+            if ($diff.Count) {
+                $lines = $diff | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }
+                throw "Expected (<=) and actual (=>) differ:`n$($lines -join "`n")"
+            }
+        }
+        function Assert-Applied($Rows,$Count) {
+            $failures = @($Rows | Where-Object { !$_.InDesiredState })
+            if ($failures.Count) { throw ($failures | Format-List * | Out-String) }
+            @($Rows).Count | Should -Be $Count
+        }
+        function Get-Observation($Label,$DefinitionPath) {
+            $path = Join-Path $TestDrive $Label
+            Backup-LocalPolicy $DefinitionPath $path
+            & $module {
+                param($Path)
+                $items = @(Read-Definition "$Path/definition.json")
+                $state = Import-Clixml "$Path/state.xml"
+                $audit = Read-AuditMap "$Path/effective.csv"
+                $security = Read-Security "$Path/security.inf"
+                $keys = @($items | Where-Object type -eq registry | ForEach-Object { $_.key })
+                foreach ($row in Read-RegistryPol "$Path/registry.pol" $keys) {
+                    $data = [BitConverter]::ToString($row.Data)
+                    "pol $($row.Key.ToUpperInvariant()) $($row.Name.ToUpperInvariant()) $($row.Type) $($row.Size) $data"
+                }
+                foreach ($item in $items) {
+                    if ($item.type -eq 'audit') { continue }
+                    if ($item.section -eq 'System Access') { $value = $security[$item.name] }
+                    else { $value = $state.Raw[$item.id] | Select-Object Exists,Kind,Value | ConvertTo-Json -Compress }
+                    "raw $($item.id) $value"
+                }
+                $targets = @($items | Where-Object type -eq audit | ForEach-Object { $_.guid })
+                foreach ($guid in $audit.Keys) {
+                    if ($guid -in $targets) { "audit $guid $($audit[$guid])" }
+                    else { "other $guid $($audit[$guid])" }
+                }
+                foreach ($name in 'audit.csv','gpt.ini','registry.pol') {
+                    $digest = if ($state.Files[$name]) { (Get-FileHash "$Path/$name").Hash } else { 'absent' }
+                    "file $name $digest"
+                }
+            } $path
+        }
+        function Invoke-SeedText($Text) {
+            & $module {
+                param($Text,$Exe,$File)
+                Write-UnicodePolicy $File $Text
+                Invoke-Lgpo $Exe @('/t',$File) | Out-Null
+                Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
+            } $Text $exe "$TestDrive/seed.txt"
+        }
+        function Assert-Restored($Before,$Label,$DefinitionPath) {
+            $after = @(Get-Observation $Label $DefinitionPath)
+            # An empty registry.pol can remain. Compare its records, not its file hash.
+            Assert-Lines ($Before -notmatch '^file registry\.pol ') ($after -notmatch '^file registry\.pol ')
+        }
+    }
+
+    It 'applies, survives refresh, preserves unrelated audit and restores twice' {
+        $save = Join-Path $TestDrive 'apply'
+        $params = @{DefinitionPath=$definition; BackupPath=$save; LgpoPath=$exe}
+        $before = @(Get-Observation 'before' $definition)
+        ($before -match '^other ') | Should -Not -BeNullOrEmpty
+        $initial = @(Test-LocalPolicy $definition)
+        $initial.Count | Should -Be 10
+        @($initial | Where-Object { !$_.InDesiredState }).Count | Should -BeGreaterThan 0
+        try {
+            Set-LocalPolicy @params -WhatIf
+            Test-Path $save | Should -BeFalse
+            Assert-Lines $before @(Get-Observation 'preview' $definition)
+            Assert-Applied @(Set-LocalPolicy @params) 10
+            Assert-Applied @(Test-LocalPolicy $definition) 10
+            $again = Join-Path $TestDrive 'again'
+            Assert-Applied @(Set-LocalPolicy $definition $again $exe) 10
+            Test-Path $again | Should -BeFalse
+            & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
+            Assert-Applied @(Test-LocalPolicy $definition) 10
+            $updated = @(Get-Observation 'updated' $definition)
+            Assert-Lines ($before -match '^other ') ($updated -match '^other ')
+        } finally {
+            if (Test-Path "$save/state.xml") { Restore-LocalPolicy $save $exe }
+        }
+        Assert-Restored $before 'after' $definition
+        Restore-LocalPolicy $save $exe
+    }
+
+    It 'restores existing typed records and deletion directives under a changed key' {
+        $key = 'Software\Policies\WinPolicyTest\' + [guid]::NewGuid().ToString('N')
+        $fixture = Join-Path $TestDrive 'seed.json'
+        $save = Join-Path $TestDrive 'seed-save'
+        $item = @{id='seed'; description='fixture'; type='registry'; key=$key; name='Target'; kind='DWORD'; value=1}
+        ConvertTo-Json -InputObject @($item) | Set-Content $fixture -Encoding UTF8
+        $jp = [string][char]0x65e5 + [char]0x672c + [char]0x8a9e
+        $blocks = @(
+            "Computer`r`n$key`r`nTarget`r`nDWORD:2"
+            "Computer`r`n$key`r`nText`r`nSZ:$jp"
+            "Computer`r`n$key\Child`r`nList`r`nMULTISZ:one\0two"
+            "Computer`r`n$key\Child`r`nLarge`r`nQWORD:0x100000001"
+            "Computer`r`n$key\Child`r`nSmall`r`nDWORD:42"
+            "Computer`r`n$key\Child`r`nOld`r`nDELETE"
+        )
+        try {
+            Invoke-SeedText ($blocks -join "`r`n`r`n")
+            $before = @(Get-Observation 'seed-before' $fixture)
+            $records = @($before -match '^pol ')
+            if ($records.Count -ne 6 -or !($records -match ' \*\*DEL\.OLD ') -or
+                !($records -match ' TEXT 1 8 E5-65-2C-67-9E-8A-00-00$') -or
+                !($records -match ' LIST 7 ') -or !($records -match ' LARGE 11 ') -or
+                !($records -match ' SMALL 4 ') -or !($records -match ' TARGET 4 4 02-00-00-00$')) {
+                throw "Unexpected seed records:`n$($records -join "`n")"
+            }
+            try {
+                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 1
+                Test-Path "$save/state.xml" | Should -BeTrue
+            } finally {
+                if (Test-Path "$save/state.xml") { Restore-LocalPolicy $save $exe }
+            }
+            Assert-Restored $before 'seed-after' $fixture
+            Restore-LocalPolicy $save $exe
+        } finally {
+            Invoke-SeedText "Computer`r`n$key`r`n*`r`nCLEAR"
+        }
+    }
+}

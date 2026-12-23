@@ -18,3 +18,89 @@ Windows Server 2022 のローカルポリシーを PowerShell で変更し、確
 
 - `DELETE` は「未構成」に戻す操作ではない。`registry.pol` に「毎回その値を消す」命令が残る。未構成に戻すには、キーを `CLEAR` してから、元からあった設定を入れ直す
 - `/ac` は既存の監査設定を消してから当てる。`gpedit.msc` に表示させるには `/ac` が要るので、今の値に変更分を重ねた CSV を渡す
+
+## 実行手順
+
+Windows Server 2022 の管理者として 64 ビットの Windows PowerShell 5.1 を開き、リポジトリのルートで実行します。パスワードとロックアウトの規則も変わるため、最初は隔離した試験機を使ってください。ドメイン参加機ではドメイン GPO が優先され、検証が失敗することがあります。
+
+### 取得と確認
+
+~~~powershell
+.\tools\Get-Lgpo.ps1
+.\Invoke-WinPolicy.ps1 -Action Test
+$LASTEXITCODE
+~~~
+
+取得スクリプトは TLS 1.2 で LGPO.zip を取得し、ZIP と展開した LGPO.exe の SHA256 をそれぞれ照合します。配置先は tools\bin\LGPO.exe です。モジュールも実行のたびに EXE を照合します。Test も最初に管理者権限と 64 ビットプロセスを確認します。LGPO.exe を使わず、レジストリ、ローカルの registry.pol、secedit のエクスポート、auditpol のバックアップを読みます。読み取り用の一時ファイルは処理後に削除します。
+
+Test の終了コードは全件一致で 0、差分ありで 2、エラーで 1 です。各行の Id、Type、Desired、Actual、PolicyValue、InDesiredState で結果を確認できます。registry の項目はレジストリの実効値（Actual）と registry.pol の DWORD（PolicyValue）の両方が指定値なら一致です。値の不存在と DWORD の 0 は区別します。
+
+### 適用と復元
+
+~~~powershell
+$save = ".\backups\$(Get-Date -Format yyyyMMdd-HHmmss)"
+.\Invoke-WinPolicy.ps1 -Action Apply -BackupPath $save -WhatIf
+.\Invoke-WinPolicy.ps1 -Action Apply -BackupPath $save
+.\Invoke-WinPolicy.ps1 -Action Test
+~~~
+
+Apply は差分のある種類だけに LGPO を実行し、`gpupdate /force /target:computer /wait:-1` の完了後に全項目を読み戻します。全件一致なら結果だけを返し、バックアップは作りません。変更するときは未使用のディレクトリ名を指定してください。既存のバックアップは上書きしません。適用途中で失敗したときも自動では巻き戻しません。保存先に state.xml があることを確認し、同じマシンで次を実行します。
+
+~~~powershell
+.\Invoke-WinPolicy.ps1 -Action Restore -BackupPath $save -WhatIf
+.\Invoke-WinPolicy.ps1 -Action Restore -BackupPath $save
+~~~
+
+Apply と Restore の終了コードは成功で 0、エラーで 1 です。`-WhatIf` はポリシーを変更せず、バックアップも作りません。Apply と Restore では `-Confirm` で実行前に確認できます。別の定義や実行ファイルには -DefinitionPath、-LgpoPath を使います。Restore は保存時の定義を読みます。
+
+事前記録だけを取りたい場合はモジュールを直接使えます。このバックアップから復元すると定義内の全項目が対象になります。
+
+~~~powershell
+Import-Module .\src\WinPolicy\WinPolicy.psd1
+$definition = '.\policies\baseline.json'
+Test-LocalPolicy -DefinitionPath $definition | Where-Object { !$_.InDesiredState }
+Backup-LocalPolicy -DefinitionPath $definition -Path .\backups\manual
+~~~
+
+## 項目の追加
+
+policies/baseline.json は UTF-8 の配列です。同種の項目を複製し、一意の id、説明を表す description、type と整数の value を指定します。id には英数字とピリオド、ハイフン、アンダースコアが使えます。同じ対象を二重に指定できません。数値を文字列で囲まないでください。
+
+| type | 追加の指定 |
+|---|---|
+| registry | Computer 側の HKLM 相対パスを key、値名を name、種類を kind に指定。現在は DWORD の 0 から 2147483647 までに対応 |
+| security | section が System Access なら name は INF の項目名。非負整数の項目に対応。Registry Values なら registry と同じ key、name、kind を指定し、出力時に MACHINE と型番号 4 を付加 |
+| audit | guid は波括弧付きのサブカテゴリ GUID。value は 0 が監査なし、1 が成功、2 が失敗、3 が両方。照合には見出しや表示名を使わない |
+
+キーの区切り文字は JSON 内では二重に書きます。項目固有の許容値は Windows 側の仕様に合わせてください。追加した定義は Test と Apply -WhatIf で確認し、標準の 10 件を変更する場合は試験の期待値も更新します。
+
+## 復元の範囲と制約
+
+バックアップには保存時の定義、対象 ID、レジストリ値の有無・型・展開前の値、security.inf、effective.csv、ローカルの registry.pol、audit.csv、gpt.ini の有無と存在したファイルの写しが入ります。state.xml に保存した MachineGuid とコンピューター名の両方が現在の機械と一致する場合だけ復元できます。名前を変更した機械や、識別情報のない旧形式のバックアップでは復元できません。保存先へのアクセスは管理者に限定し、信頼できるバックアップだけを使ってください。
+
+Apply はバックアップ直後、Restore は復元開始時に、変更前に復元計画を確認します。管理用テンプレートは `CLEAR` を除いた再投入分を LGPO の `/r` と `/w` で一時的な registry.pol に変換し、保存した対象キーと下位キーのレコードと照合します。再投入分が空なら変換を省き、元の対象範囲も空であることを確認します。再現できない場合はキーと保存先を示して停止します。この段階ではポリシーを変更しません。
+
+- Apply からの復元は差分があった項目を対象にします。管理用テンプレートは対象キーを `CLEAR` し、下位キーを含めて全項目を再投入します。事前確認と復元後の検証では registry.pol を直接読み、キーと値名の大文字小文字、レコードの順序を無視し、型・サイズ・データと重複件数を照合します。`**del.` などの命令も 1 件として扱います。gpupdate 後も生の値が異なり、元のポリシーにその値の項目がない場合だけ直接戻します。空のキーや空の registry.pol が残ることがあります。
+- System Access は対象値を戻します。ロックアウトのしきい値、リセット時間、期間のいずれかを触る場合は 3 項目をまとめて戻します。エクスポートに時間がない場合は NetUserModalsGet で補い、無期限の期間は `-1` のまま扱います。Registry Values は元の INF にあれば再適用し、なければ元の生の値に戻します。値自体が存在しなかった場合は削除します。セキュリティデータベース全体の履歴や内部状態は復元しません。
+- 監査は元の CSV の文字コードを保ち、システムの行にだけ差分を重ねます。BOM がない場合は `[Text.Encoding]::Default` を使います。復元では gpupdate 後に auditpol /restore で監査全体の実効値を戻します。
+- gpt.ini は registry または audit を変更した場合、ローカルの audit.csv は audit を変更した場合だけ復元・検証します。Apply の検証直後に両ファイルの有無と SHA256 を applied.xml に記録します。Restore は開始時に一度だけ照合し、記録と異なるファイルは警告を出してコピー・削除・検証を省きます。それ以外は元の写しに戻し、元々なければ削除します。手動バックアップや適用途中の失敗で applied.xml がない場合も元の状態に戻します。
+
+同時編集は避けてください。対象キー配下や監査全体に後から加えた変更は失われることがあります。ファイルの復元を省いた場合も LGPO や gpupdate による更新は起こり得ます。復元後の照合に失敗したらバックアップを残して原因を確認してください。
+
+## 試験
+
+~~~powershell
+Install-Module Pester -RequiredVersion 5.9.0 -Scope CurrentUser -Force -SkipPublisherCheck
+.\tests\Invoke-Tests.ps1 -Suite Unit
+~~~
+
+Unit は Windows のポリシー操作とレジストリをモックします。外部コマンドの出力と終了コードの試験には子プロセスで PowerShell を使います。モジュールのカバレッジが 80% 未満の場合も終了コード 1 になります。結果は out に出力します。
+
+Integration は初期状態に差分がある試験機で実行してください。実際にポリシーを変更し、gpupdate /force を実行します。試験の終了時に復元を試みますが、プロセスの強制終了時などには変更が残る可能性があります。Windows 以外、または環境変数が 1 以外の場合はスキップします。
+
+~~~powershell
+.\tools\Get-Lgpo.ps1
+$env:WINPOLICY_INTEGRATION = '1'
+try { .\tests\Invoke-Tests.ps1 -Suite Integration }
+finally { Remove-Item Env:\WINPOLICY_INTEGRATION }
+~~~
