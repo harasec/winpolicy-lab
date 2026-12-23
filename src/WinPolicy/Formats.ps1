@@ -93,9 +93,18 @@ function ConvertTo-InfValue {
     '{0},"{1}"' -f $type,$Item.value.Replace('"','""')
 }
 
+function Get-UnreadableSystemName {
+    param($Items, $Original)
+    if ('0'.Equals($Original.LockoutBadCount) -and !$Original.ContainsKey('AllowAdministratorLockout') -and
+        ($Items | Where-Object { $_.section -eq 'System Access' -and $_.name -eq 'AllowAdministratorLockout' })) {
+        'AllowAdministratorLockout'
+    }
+}
+
 function Get-RestoredSystemName {
-    param($Items)
-    $names = @($Items | ForEach-Object { $_.name })
+    param($Items, $Original)
+    $skip = Get-UnreadableSystemName $Items $Original
+    $names = @($Items | Where-Object { $_.section -eq 'System Access' -and $_.name -ne $skip } | ForEach-Object { $_.name })
     if ($names | Where-Object { $_ -in $script:lockoutKeys }) { $names += $script:lockoutKeys }
     $names | Select-Object -Unique
 }
@@ -103,7 +112,8 @@ function Get-RestoredSystemName {
 function Get-SecurityTemplate {
     param($Items, $Original, $Current)
     $rights = @($Items | Where-Object type -eq right)
-    $system = @($Items | Where-Object section -eq 'System Access')
+    if ($null -ne $Original) { $system = @(Get-RestoredSystemName $Items $Original) }
+    else { $system = @($Items | Where-Object section -eq 'System Access') }
     $registry = @($Items | Where-Object section -eq 'Registry Values')
     '[Unicode]'
     'Unicode=yes'
@@ -113,7 +123,7 @@ function Get-SecurityTemplate {
     if ($system.Count) {
         '[System Access]'
         if ($null -ne $Original) {
-            foreach ($name in Get-RestoredSystemName $system) {
+            foreach ($name in $system) {
                 if ($Original[$name] -notmatch '\A(?:-?[0-9]+|"[^"\r\n\x00]+")\z') { throw "Missing or invalid backup for $name" }
                 "$name = $($Original[$name])"
             }

@@ -94,6 +94,7 @@ function Set-LocalPolicy {
     $ids = @($before | Where-Object { !$_.InDesiredState } | ForEach-Object { $_.Id })
     if (!$ids.Count) { return $before }
     Assert-RightChange @($items | Where-Object { $_.id -in $ids }) $before
+    Assert-LockoutChange @($items | Where-Object { $_.id -in $ids }) $before
     if (!$PSCmdlet.ShouldProcess('Local computer', "Apply $($ids -join ', ')")) { return }
     $ConfirmPreference = 'None'
     $exe = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LgpoPath)

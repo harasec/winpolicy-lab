@@ -41,6 +41,9 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                 param($Path)
                 $items = @(Read-Definition "$Path/definition.json")
                 $state = Import-Clixml "$Path/state.xml"
+                foreach ($name in 'LockoutDuration','ResetLockoutCount') {
+                    "interval $name $($state.Intervals[$name])"
+                }
                 $audit = Read-AuditMap "$Path/effective.csv"
                 $security = Read-Security "$Path/security.inf"
                 $keys = @($items | Where-Object type -eq registry | ForEach-Object { $_.key })
@@ -138,6 +141,50 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             Assert-Applied @(Test-LocalPolicy $definition) 10
             $updated = @(Get-Observation 'updated' $definition)
             Assert-Lines ($before -match '^other ') ($updated -match '^other ')
+        }
+        Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
+    It 'restores hidden lockout intervals when lockout was disabled' {
+        $fixture = "$TestDrive/lockout.json"
+        $values = [ordered]@{LockoutBadCount=5; ResetLockoutCount=15; LockoutDuration=15; AllowAdministratorLockout=1}
+        $items = foreach ($name in $values.Keys) {
+            @{id=$name; description='lockout'; type='security'; section='System Access'; name=$name; value=$values[$name]}
+        }
+        ConvertTo-Json -InputObject $items | Set-Content $fixture -Encoding UTF8
+        $original = @{Before=@(Get-Observation 'original' $fixture)}
+        $disabled = $original.Before -contains 'raw LockoutBadCount 0'
+        Invoke-WithCleanup {
+            # Expose the administrator setting before changing it.
+            if ($disabled) {
+                & $module { Invoke-Native net.exe @('accounts','/lockoutthreshold:5') | Out-Null }
+            }
+            $original.Enabled = @(Get-Observation 'enabled' $fixture)
+            ($original.Enabled -match '^raw AllowAdministratorLockout [01]') | Should -Not -BeNullOrEmpty
+            & $module {
+                Invoke-Native net.exe @('accounts','/lockoutduration:43','/lockoutwindow:21') | Out-Null
+                Invoke-Native net.exe @('accounts','/lockoutthreshold:0') | Out-Null
+            }
+            $before = @(Get-Observation 'before' $fixture)
+            $before | Should -Contain 'raw LockoutBadCount 0'
+            $before | Should -Contain 'interval LockoutDuration 43'
+            $before | Should -Contain 'interval ResetLockoutCount 21'
+            Assert-RoundTrip $before $fixture {
+                Assert-Applied @(Set-LocalPolicy $fixture $save $exe) 4
+                Assert-Applied @(Test-LocalPolicy $fixture) 4
+            }
+        } {
+            Invoke-WithCleanup {
+                if (Test-Path -LiteralPath "$run/enabled/state.xml") {
+                    Restore-LocalPolicy "$run/enabled" $exe
+                    Assert-Restored $original.Enabled 'enabled-again' $fixture
+                }
+            } {
+                if ($disabled) {
+                    & $module { Invoke-Native net.exe @('accounts','/lockoutthreshold:0') | Out-Null }
+                }
+                Assert-Restored $original.Before 'cleaned' $fixture
+            }
         }
         Remove-Item -LiteralPath $run -Recurse -Force
     }
