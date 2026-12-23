@@ -1,0 +1,207 @@
+function Copy-OriginalFile {
+    param($Backup, $State, $Name)
+    $destination = Join-Path (Get-PolicyRoot) $script:localFiles[$Name]
+    if ($State.Files[$Name]) {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+        [IO.File]::Copy((Join-Path $Backup $Name),$destination,$true)
+    } elseif ([IO.File]::Exists($destination)) {
+        [IO.File]::Delete($destination)
+    }
+}
+
+function Test-OriginalFile {
+    param($Backup, $State, $Name, $Current)
+    if ($State.Files[$Name] -ne $Current.Exists) { return $false }
+    !$Current.Exists -or $Current.Hash -eq (Get-FileHash -LiteralPath "$Backup/$Name" -ErrorAction Stop).Hash
+}
+
+function Get-SkippedFiles {
+    param($Backup, $State, $Names, [switch]$Force)
+    if ($Force -or !$Names.Count) { return }
+    if (Test-Path -LiteralPath "$Backup/restoring.xml") {
+        $pending = Import-Clixml -LiteralPath "$Backup/restoring.xml"
+        # Older markers listed only the included files.
+        foreach ($name in $Names) {
+            if ($name -in $pending.Skipped -or $name -notin $pending.Files) { $name }
+        }
+        return
+    }
+    if (!(Test-Path -LiteralPath "$Backup/applied.xml")) { return }
+    $applied = Import-Clixml -LiteralPath "$Backup/applied.xml"
+    foreach ($name in $Names) {
+        $current = Get-LocalFileState $name
+        if ($current.Exists -eq $applied[$name].Exists -and $current.Hash -eq $applied[$name].Hash) { continue }
+        if (!(Test-OriginalFile $Backup $State $name $current)) { $name }
+    }
+}
+
+function Confirm-PolicyConversion {
+    param($Entries, $Records, $Exe, $Temp)
+    $converted = @()
+    if ($Entries.Count) {
+        $text = Join-Path $Temp 'check.txt'
+        $pol = Join-Path $Temp 'check.pol'
+        Write-UnicodePolicy $text ($Entries -join "`r`n`r`n")
+        Invoke-Lgpo $Exe @('/r',$text,'/w',$pol) | Out-Null
+        if (![IO.File]::Exists($pol)) { throw 'LGPO did not create check.pol.' }
+        $converted = @(Read-RegistryPol $pol)
+    }
+    $diff = @(Compare-PolicyRecords $Records $converted)
+    if ($diff.Count) { throw "LGPO text does not reproduce registry.pol: $($diff -join ', ')" }
+}
+
+function Read-PolicyBackup {
+    param($Backup, $Keys, $Exe, $Temp)
+    try {
+        $records = @(Read-RegistryPol "$Backup/registry.pol" $Keys)
+        $entries = @(ConvertTo-LgpoEntry $records)
+        if ($Exe) { Confirm-PolicyConversion $entries $records $Exe $Temp }
+        @{Records=$records; Entries=$entries}
+    } catch {
+        throw "Cannot restore keys [$($Keys -join ', ')] from backup $Backup. $_"
+    }
+}
+
+function Get-RestorePlan {
+    param($Backup, $Exe, $Temp, [switch]$Force)
+    $items = @(Read-Definition "$Backup/definition.json")
+    $state = Import-Clixml -LiteralPath "$Backup/state.xml"
+    $identity = Get-MachineIdentity
+    if (!$state.Identity -or $state.Identity.MachineGuid -ne $identity.MachineGuid -or
+        $state.Identity.ComputerName -ne $identity.ComputerName) {
+        throw "Missing or mismatched machine identity in $Backup."
+    }
+    $changed = @($items | Where-Object { $_.id -in $state.Changed })
+    if (!$changed.Count -or $changed.Count -ne $state.Changed.Count) { throw 'Invalid backup item list.' }
+    $registry = @($changed | Where-Object type -eq registry)
+    $security = @($changed | Where-Object type -eq security)
+    $keys = @($registry | ForEach-Object { $_.key } | Sort-Object -Unique)
+    $restoreAudit = $changed.type -contains 'audit'
+    $names = @()
+    if ($keys.Count -or $restoreAudit) { $names += 'gpt.ini' }
+    if ($restoreAudit) { $names += 'audit.csv' }
+    $required = @($names)
+    if ($keys.Count) { $required += 'registry.pol' }
+    foreach ($name in $required) {
+        if ($state.Files[$name] -isnot [bool] -or
+            $state.Files[$name] -ne (Test-Path -LiteralPath "$Backup/$name" -PathType Leaf)) {
+            throw "Inconsistent backup: $name"
+        }
+    }
+    # Resolve conflicts before even the LGPO conversion check.
+    $skipped = @(Get-SkippedFiles $Backup $state $names -Force:$Force)
+    if ('audit.csv' -in $skipped) {
+        $path = Join-Path (Get-PolicyRoot) $script:localFiles['audit.csv']
+        throw "'$path' changed after Apply. Use -Force to overwrite it with the original from backup '$Backup' (remove if originally absent)."
+    }
+    foreach ($name in $skipped) { Write-Warning "Skipping $name because it changed after Apply." }
+    $files = @($names | Where-Object { $_ -notin $skipped })
+    $original = Get-CompleteSecurity (Read-Security "$Backup/security.inf") $security $state.Intervals
+    $policy = @{Entries=@(); Records=@()}
+    if ($keys.Count) { $policy = Read-PolicyBackup $Backup $keys $Exe $Temp }
+    $inf = @()
+    if ($security.Count) { $inf = @(Get-SecurityTemplate $security $original) }
+    $rawItems = @($changed | Where-Object {
+        $_.type -eq 'registry' -or ($_.type -eq 'security' -and $_.section -eq 'Registry Values')
+    })
+    $managed = @{}
+    foreach ($item in $rawItems) {
+        if ($state.Raw[$item.id].Exists -isnot [bool]) { throw "Missing raw value: $($item.id)" }
+        if ($item.type -eq 'registry') {
+            $record = Get-PolicyRecord $policy.Records $item
+            if ($record) { $managed[$item.id] = Get-PolicyRawValue $record }
+        }
+    }
+    [pscustomobject]@{
+        State=$state; Keys=$keys; Entries=$policy.Entries; Security=$original; SecurityItems=$security; Inf=$inf
+        RestoreAudit=$restoreAudit; Audit=(Read-AuditMap "$Backup/effective.csv")
+        RawItems=$rawItems; Managed=$managed; Records=$policy.Records; RestoreFiles=$files; Skipped=$skipped
+        Force=$Force
+    }
+}
+
+function Repair-RawValue {
+    param($Plan)
+    foreach ($item in $Plan.RawItems) {
+        if ($Plan.Managed.ContainsKey($item.id)) { continue }
+        if ($item.type -eq 'security' -and $Plan.Security.ContainsKey("MACHINE\$($item.key)\$($item.name)")) { continue }
+        $saved = $Plan.State.Raw[$item.id]
+        if (!(Test-RawEquality (Read-RawValue $item) $saved)) { Write-RawValue $item $saved }
+    }
+}
+
+function Confirm-Restoration {
+    param($Plan, $Backup, $Temp)
+    $differences = @()
+    $current = Export-EffectivePolicy $Temp
+    $root = Get-PolicyRoot
+    if ($Plan.Keys.Count) {
+        $pol = Join-Path $root $script:localFiles['registry.pol']
+        $records = @(Read-RegistryPol $pol $Plan.Keys)
+        $diff = @(Compare-PolicyRecords $Plan.Records $records)
+        if ($diff.Count) { $differences += "registry.pol: $($diff -join ', ')" }
+    }
+    foreach ($item in $Plan.RawItems) {
+        $expected = $Plan.State.Raw[$item.id]
+        if ($Plan.Managed.ContainsKey($item.id)) { $expected = $Plan.Managed[$item.id] }
+        if (!(Test-RawEquality (Read-RawValue $item) $expected)) { $differences += $item.id }
+    }
+    $security = Get-CompleteSecurity $current.Security $Plan.SecurityItems
+    foreach ($line in $Plan.Inf) {
+        if ($line -match '^([A-Za-z0-9_]+) = (-?\d+)$' -and $security[$Matches[1]] -ne $Matches[2]) {
+            $differences += $Matches[1]
+        }
+    }
+    if ($Plan.RestoreAudit) {
+        foreach ($guid in $Plan.Audit.Keys) {
+            if ($current.Audit[$guid] -ne $Plan.Audit[$guid]) {
+                $differences += "$guid (expected $($Plan.Audit[$guid]), got $($current.Audit[$guid]))"
+            }
+        }
+    }
+    foreach ($name in $Plan.RestoreFiles) {
+        $file = Get-LocalFileState $name
+        if (!(Test-OriginalFile $Backup $Plan.State $name $file)) { $differences += $name }
+    }
+    if ($differences.Count) { throw "Restore verification failed for $($differences -join ', ')." }
+}
+
+function Invoke-RestorePlan {
+    param($Plan, $Backup, $Exe, $Temp)
+    # A retry must not mistake files changed by this attempt for third-party edits.
+    $marker = Join-Path $Backup 'restoring.xml'
+    $retry = [IO.File]::Exists($marker)
+    if (!$retry -or $Plan.Force) {
+        $pending = Join-Path $Backup "restoring-$([guid]::NewGuid()).tmp"
+        @{Files=$Plan.RestoreFiles; Skipped=$Plan.Skipped} | Export-Clixml -LiteralPath $pending -Depth 4 -NoClobber
+        if ($retry) { [IO.File]::Replace($pending,$marker,[NullString]::Value) }
+        else { [IO.File]::Move($pending,$marker) }
+    }
+    if ($Plan.Keys.Count) {
+        $clear = foreach ($key in $Plan.Keys) { "Computer`r`n$key`r`n*`r`nCLEAR" }
+        $text = (@($clear) + $Plan.Entries) -join "`r`n`r`n"
+        $textPath = Join-Path $Temp 'restore.txt'
+        Write-UnicodePolicy $textPath $text
+        Invoke-Lgpo $Exe @('/t',$textPath) | Out-Null
+    }
+    if ($Plan.Inf.Count -and ($Plan.Inf -match '^(?:MACHINE\\|[A-Za-z0-9_]+ = )')) {
+        $infPath = Join-Path $Temp 'restore.inf'
+        Write-UnicodePolicy $infPath $Plan.Inf
+        Invoke-Lgpo $Exe @('/s',$infPath) | Out-Null
+    }
+    if ('audit.csv' -in $Plan.RestoreFiles) { Copy-OriginalFile $Backup $Plan.State 'audit.csv' }
+    Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
+    if ('gpt.ini' -in $Plan.RestoreFiles) {
+        Copy-OriginalFile $Backup $Plan.State 'gpt.ini'
+        # Once gpt.ini no longer lists the audit extension, the next refresh turns
+        # every audit subcategory off. Let that happen before auditpol /restore.
+        Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
+    }
+    if ($Plan.RestoreAudit) {
+        $auditPath = Join-Path $Backup 'effective.csv'
+        Invoke-Native auditpol.exe @('/restore',"/file:$auditPath") | Out-Null
+    }
+    Repair-RawValue $Plan
+    Confirm-Restoration $Plan $Backup $Temp
+    [IO.File]::Delete($marker)
+}
