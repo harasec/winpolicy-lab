@@ -54,7 +54,7 @@ function Read-ExceptionMap {
 }
 
 function Get-SelectedPolicy {
-    param($Path, $Options, [switch]$ReportExceptions)
+    param($Path, $Options, [switch]$ReportExceptions, [switch]$KeepUser)
     foreach ($label in $Options.Profile) {
         if ($label -isnot [string]) { throw 'Use strings for -Profile. Quote numeric names.' }
     }
@@ -68,10 +68,10 @@ function Get-SelectedPolicy {
     })
     $active = @($visible | Where-Object { !$reasons.ContainsKey($_.id) })
     Assert-UniqueTarget $active $Options.Profile
-    if (!$Options.Effective) {
+    if (!$KeepUser) {
         $users = @($active | Where-Object scope -eq user)
         if ($users.Count) {
-            Write-Warning "Skipping user policies without Test -Effective: $($users.id -join ', ')"
+            Write-Warning "Skipping user policies, which only Test -Effective and Export support: $($users.id -join ', ')"
             $active = @($active | Where-Object { $_.scope -ne 'user' })
             $visible = @($visible | Where-Object { $_.id -notin $users.id })
         }

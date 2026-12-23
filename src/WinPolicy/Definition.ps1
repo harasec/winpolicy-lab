@@ -126,8 +126,10 @@ function Assert-PolicyItem {
         $allowed += 'key','kind'
         if (!(Test-RegistryKey $Item.key)) { throw "Invalid registry key for $id" }
         if ($Item.type -eq 'registry') {
-            $allowed += 'absent'
+            $allowed += 'absent','clientExtension'
             if ('absent' -in $fields -and $Item.absent -isnot [bool]) { throw "Invalid absent for $id" }
+            if ('clientExtension' -in $fields -and ($Item.clientExtension -isnot [string] -or
+                $Item.clientExtension -notmatch ("\A" + $script:guidPattern + "\z"))) { throw "Invalid clientExtension for $id" }
         } elseif ($Item.key -notmatch $script:infKey) {
             throw "Invalid INF registry key for $id"
         } elseif ('templateKind' -in $fields) {

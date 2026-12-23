@@ -35,6 +35,11 @@ function Restore-LocalPolicy {
     param($BackupPath,$LgpoPath,[switch]$Force)
     $PSBoundParameters
 }
+function Export-GpoBackup {
+    [CmdletBinding(SupportsShouldProcess)]
+    param($DefinitionPath,$Path,$Name,$Profile,$Include,$Exclude,$ExceptionPath)
+    $PSBoundParameters
+}
 '@
     }
     AfterAll {
@@ -113,6 +118,22 @@ function Restore-LocalPolicy {
         $options.Force | Should -BeTrue
         foreach ($action in 'Apply','Test') {
             & $entry -Action $action -BackupPath save -DefinitionPath match -Force 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+    }
+    It 'forwards the selection to Export and requires a folder and a name' {
+        $options = & $entry -Action Export -DefinitionPath match -GpoPath out -GpoName 'A B' -Include '1,2' -WhatIf
+        $LASTEXITCODE | Should -Be 0
+        "$($options.Path)/$($options.Name)/$($options.Include -join '+')" | Should -BeExactly 'out/A B/1+2'
+        $options.WhatIf | Should -BeTrue
+        foreach ($params in @{GpoPath='out'}, @{GpoName='A'}, @{GpoPath='out';GpoName='A';BackupPath='save'},
+            @{GpoPath='out';GpoName='A';LgpoPath='x.exe'}, @{GpoPath='out';GpoName='A';Effective=$true}) {
+            & $entry -Action Export -DefinitionPath match @params 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+        foreach ($name in 'GpoPath','GpoName') {
+            $params = @{$name='x'}
+            & $entry -Action Test -DefinitionPath match @params 2>$null
             $LASTEXITCODE | Should -Be 1
         }
     }
