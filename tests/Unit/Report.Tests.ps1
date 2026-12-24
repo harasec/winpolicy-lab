@@ -140,6 +140,9 @@ InModuleScope WinPolicy {
                 'セキュリティの設定','管理用テンプレート','合格','不合格','未判定','例外') {
                 $text | Should -Match ([regex]::Escape($part))
             }
+            foreach ($part in '「A」と空以外','1〜5','1 または 3','ほかが加わっても合格','割り当てなし') {
+                $text | Should -Match ([regex]::Escape("<td>$part</td>"))
+            }
             $text | Should -Not -Match "<small>Sample</small>|'=[T]|'@skip"
             [regex]::Matches($text,'<tr class=').Count | Should -Be 10
         }
@@ -169,16 +172,99 @@ InModuleScope WinPolicy {
 
         It 'marks unset users and empty strings instead of leaving the cell blank' {
             Format-HtmlValue @($null) | Should -BeExactly '値なし'
-            Format-HtmlValue @(1,$null) | Should -BeExactly '1; 値なし'
+            Format-HtmlValue @(1,$null) | Should -BeExactly '1<br>値なし'
             Format-HtmlValue '' | Should -BeExactly '（空の文字列）'
-            Format-HtmlValue @() | Should -BeExactly '[]'
-            Format-HtmlValue @('<a>','b') | Should -BeExactly '&lt;a&gt;; b'
+            Format-HtmlValue @() | Should -BeExactly '空の一覧'
+            Format-HtmlValue @('<a>','b') | Should -BeExactly '&lt;a&gt;<br>b'
             Mock Get-PolicyResult {
                 foreach ($item in $Items) { Format-PolicyResult $item (Get-UserRegistryResult $item @()).Actual $null $false }
             }
             Mock Get-UserRegistryResult { [pscustomobject]@{Actual=@($null); Valid=$false} }
             $null = Export-PolicyReport @params -ReportPath $html -Include person -Effective
             [IO.File]::ReadAllText($html) | Should -Match '<td>値なし</td>'
+        }
+
+        It 'looks up each SID once per export, including misses, and escapes names only in HTML' {
+            Mock Get-AccountName {
+                if ($Sid -eq 'S-1-5-21-1-2-3-4') { throw 'Unknown account.' }
+                'LAB\<Team>'
+            }
+            $known = 'S-1-5-21-1-2-3-5'
+            $missing = 'S-1-5-21-1-2-3-4'
+            $rights = @(
+                @{id='first';type='right';name='SeBatchLogonRight';description='First';value=@($known,$missing)
+                    accept=@{oneOf=@(@($known,$missing),@($known),@())}}
+                @{id='second';type='right';name='SeServiceLogonRight';description='Second';value=@($missing,$known)}
+            )
+            ConvertTo-Json -InputObject $rights -Depth 5 | Set-Content $def -Encoding UTF8
+            $null = Export-PolicyReport $def $csv -TemplatePath "$dir/local" -WarningAction Stop
+            Should -Invoke Get-AccountName -Times 1 -Exactly -ParameterFilter { $Sid -eq 'S-1-5-21-1-2-3-5' }
+            Should -Invoke Get-AccountName -Times 1 -Exactly -ParameterFilter { $Sid -eq 'S-1-5-21-1-2-3-4' }
+            $rows = @(Import-Csv $csv -Encoding UTF8)
+            $label = "LAB\<Team> ($known)"
+            $rows[0].Desired | Should -BeExactly "$label; $missing"
+            $rows[0].Accept | Should -BeExactly "$label; $missing | $label | []"
+            $rows[1].Actual | Should -BeExactly "$missing; $label"
+
+            $null = Export-PolicyReport $def $html -TemplatePath "$dir/local"
+            Should -Invoke Get-AccountName -Times 4 -Exactly
+            $text = [IO.File]::ReadAllText($html)
+            $text | Should -Not -Match '<Team>'
+            $label = "LAB\&lt;Team&gt; ($known)"
+            $value = "$label<br>$missing"
+            $accept = "あるべき値<br>または $label<br>または 割り当てなし"
+            $text | Should -Match ([regex]::Escape("<td>$value</td><td>$accept</td><td>$value</td>"))
+        }
+
+        It 'preserves the definitions, results, nulls and empty assignments' {
+            Mock Get-AccountName { 'LAB\Team' }
+            $sid = 'S-1-5-21-1-2-3-5'
+            $items = @(
+                @{id='first';type='right';value=@($sid);accept=@{oneOf=@(@($sid),@())}}
+                @{id='second';type='right';value=@()}
+            )
+            $results = @(
+                (Format-PolicyResult $items[0] @($sid,'LocalName') $null $false)
+                (Format-PolicyResult $items[1] $null $null $false)
+            )
+            $before = ConvertTo-Json -InputObject @($items,$results) -Depth 8
+            $rows = @(Get-ReportRow $items $results @{})
+            ConvertTo-Json -InputObject @($items,$results) -Depth 8 | Should -BeExactly $before
+            $rows[0].Desired -is [array] | Should -BeTrue
+            $rows[0].Actual -join '/' | Should -BeExactly "LAB\Team ($sid)/LocalName"
+            $rows[1].Desired -is [array] | Should -BeTrue
+            $rows[1].Desired.Count | Should -Be 0
+            ($null -eq $rows[1].Actual) | Should -BeTrue
+            Should -Invoke Get-AccountName -Times 1 -Exactly
+        }
+
+        It 'renders acceptance rules in Japanese and keeps the CSV wording' {
+            Format-HtmlAccept $null | Should -BeExactly ''
+            Format-HtmlAccept @{min=1;max=365} | Should -BeExactly '1〜365'
+            Format-HtmlAccept @{min=24} | Should -BeExactly '24 以上'
+            Format-HtmlAccept @{max=5} | Should -BeExactly '5 以下'
+            Format-HtmlAccept @{min=0;max=0} | Should -BeExactly '0〜0'
+            Format-HtmlAccept @{include=$true} | Should -BeExactly 'ほかが加わっても合格'
+            Format-HtmlAccept @{not=@('A','B')} | Should -BeExactly '「A」「B」以外'
+            Format-HtmlAccept @{not=@('<A>','')} | Should -BeExactly '「&lt;A&gt;」と空以外'
+            Format-HtmlAccept @{not=@('')} | Should -BeExactly '空でない値'
+            $near = @{oneOf=@(@('a','b'),@('b','a','<c>'),@('a'),@())}
+            Format-HtmlAccept $near registry @('a','b') | Should -BeExactly (
+                'あるべき値<br>または あるべき値 + &lt;c&gt;<br>または a<br>または 空の一覧')
+            Format-HtmlAccept @{oneOf=@(@(),@('a'))} right @() | Should -BeExactly '割り当てなし<br>または a'
+            # The verdict compares ordinally, so a zero-width character makes another value.
+            $other = "a$([char]0x200B)"
+            Format-HtmlAccept @{oneOf=@(,@($other))} registry @('a') | Should -BeExactly $other
+            Format-HtmlAccept @{oneOf=@(,@('B','A','a'))} registry @('a','b') | Should -BeExactly 'あるべき値'
+            Format-HtmlAccept @{max=2} audit 2 | Should -BeExactly '監査なし または 成功 または 失敗'
+            Format-HtmlAccept @{min=2} audit 3 | Should -BeExactly '失敗 または 成功と失敗'
+            Format-HtmlAccept @{min=1;max=2} audit 1 | Should -BeExactly '成功 または 失敗'
+            $list = @{oneOf=@(@('<a>','b'),@())}
+            Format-HtmlAccept $list registry | Should -BeExactly '&lt;a&gt;、b または 空の一覧'
+            Format-ReportAccept $list | Should -BeExactly '<a>; b | []'
+            $audit = @{oneOf=@(0,1,2,3)}
+            Format-HtmlAccept $audit audit | Should -BeExactly '監査なし または 成功 または 失敗 または 成功と失敗'
+            Format-ReportAccept $audit | Should -BeExactly '0 | 1 | 2 | 3'
         }
 
         It 'writes the time in the Gregorian calendar' {

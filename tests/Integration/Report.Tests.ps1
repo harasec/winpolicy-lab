@@ -7,6 +7,15 @@ Describe 'Local policy report' -Skip:$skip {
         $items = Get-Content $definition -Raw -Encoding UTF8 | ConvertFrom-Json
     }
 
+    It 'resolves the local Administrators group and keeps an unknown SID in the report' {
+        (& $module { Get-AccountName 'S-1-5-32-544' }) | Should -Match '\\Administrators$'
+        $row = & $module {
+            $item = @{id='sample';type='right';value=@('S-1-5-21-1-2-3-4')}
+            Get-ReportRow $item (Format-PolicyResult $item $null $null $false) @{}
+        }
+        $row.Desired[0] | Should -BeExactly 'S-1-5-21-1-2-3-4'
+    }
+
     It 'reports every setting in both formats without changing machine policy' {
         $before = & $module { Get-LocalFileState 'registry.pol' }
         foreach ($extension in 'csv','html') {
