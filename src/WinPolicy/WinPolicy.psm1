@@ -9,6 +9,8 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Snapshot.ps1"
 . "$PSScriptRoot/Restore.ps1"
 . "$PSScriptRoot/GpoBackup.ps1"
+. "$PSScriptRoot/Template.ps1"
+. "$PSScriptRoot/Report.ps1"
 
 function Test-LocalPolicy {
     [CmdletBinding()]
@@ -171,4 +173,43 @@ function Export-GpoBackup {
     [pscustomobject]@{Id=$backupId; Name=$Name; Path=$root; Count=$items.Count}
 }
 
-Export-ModuleMember -Function Test-LocalPolicy, Backup-LocalPolicy, Set-LocalPolicy, Restore-LocalPolicy, Export-GpoBackup
+function Export-PolicyReport {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
+        [Parameter(Mandatory,Position=1)][string]$ReportPath,
+        [ValidateNotNullOrEmpty()][object[]]$Profile,
+        [object[]]$Include,
+        [object[]]$Exclude,
+        [ValidateNotNullOrEmpty()][string]$ExceptionPath,
+        [switch]$Effective,
+        [ValidateNotNullOrEmpty()][string]$TemplatePath = "$env:SystemRoot\PolicyDefinitions",
+        [ValidateNotNullOrEmpty()][string[]]$CandidatePath
+    )
+    $provider = $drive = $null
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath,[ref]$provider,[ref]$drive)
+    if ($provider.Name -ne 'FileSystem') { throw 'Specify a file system path for the report.' }
+    if ([IO.Path]::GetExtension($path) -notin '.csv','.html') { throw 'Specify a .csv or .html report file.' }
+    if (Test-Path -LiteralPath $path) { throw "Report already exists: $path" }
+    if (![IO.Directory]::Exists([IO.Path]::GetDirectoryName($path))) { throw "Report folder not found for $path." }
+    $options = @{}
+    foreach ($key in 'Profile','Include','Exclude','ExceptionPath') {
+        if ($PSBoundParameters.ContainsKey($key)) { $options[$key] = $PSBoundParameters[$key] }
+    }
+    $selection = Get-SelectedPolicy $DefinitionPath $options -ReportExceptions -KeepUser
+    $templates = Get-ReportTemplate $selection.Visible $TemplatePath $CandidatePath
+    if (!$PSCmdlet.ShouldProcess($path, 'Export policy report')) { return }
+    $ConfirmPreference = 'None'
+    # Test rejects an empty selection after it skips all active user policies.
+    $results = @()
+    $testable = $selection.Visible | Where-Object { $_.scope -ne 'user' -or $selection.Reasons.ContainsKey($_.id) }
+    if ($Effective -or $testable) {
+        $results = @(Test-LocalPolicy $DefinitionPath @options -Effective:$Effective)
+    }
+    $rows = @(Get-ReportRow $selection.Visible $results $templates -Effective:$Effective)
+    $summary = Get-ReportSummary $path $rows
+    Write-PolicyReport $rows $summary -Effective:$Effective
+    $summary
+}
+
+Export-ModuleMember -Function Test-LocalPolicy, Backup-LocalPolicy, Set-LocalPolicy, Restore-LocalPolicy, Export-GpoBackup, Export-PolicyReport

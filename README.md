@@ -106,6 +106,37 @@ Test-LocalPolicy -DefinitionPath $definition | Where-Object { $_.Status -in 'Non
 Backup-LocalPolicy -DefinitionPath $definition -Path .\backups\manual
 ~~~
 
+## 一覧表の書き出し
+
+Report は、設定名・あるべき値・今の値・合否を 1 つの表にまとめます。`gpedit.msc` の「管理用テンプレート」に設定名が出ない項目も分かります。サーバーの設定は変えません。
+
+~~~powershell
+.\Invoke-WinPolicy.ps1 -Action Report -ReportPath .\report.html
+.\Invoke-WinPolicy.ps1 -Action Report -DefinitionPath .\lab.json -Exclude 'lab-title' -ReportPath .\report.csv -CandidatePath C:\admx\baseline,C:\admx\windows11
+~~~
+
+- 拡張子で形式が決まります。`.html` は見るため、`.csv` は Excel などで並べ替えるためのものです。同名のファイルがあればエラーで止まり、上書きしません。
+- 合否は Test と同じ判定です。Test と同じ `-Profile`、`-Include`、`-Exclude`、`-ExceptionPath`、`-Effective` が使えます。`-Effective` を付けないと、`scope` が `user` の項目は未判定（NotEvaluated）として表に残ります。
+- 終了コードは、書き出せれば不合格の項目があっても 0、エラーは 1 です。
+- 表にはサーバーの名前と設定の弱い箇所が載ります。渡す相手と置き場所に注意してください。
+- CSV では、表計算ソフトが式として扱う文字で始まる値の先頭に `'` を付けます。Excel で直接開くと `1.2.3` のような番号が日付に変わることがあります。番号が大事なら、「データ」の「テキストまたは CSV から」で文字列として読み込んでください。
+
+画面での表示（Display）は次の 4 つです。値が入っているかどうかとは関係なく、テンプレートが無くても Apply と Test は同じように働きます。
+
+| Display | HTML の表示 | 意味 |
+|---|---|---|
+| Template | 管理用テンプレート | `-TemplatePath`（既定は `C:\Windows\PolicyDefinitions`）の ADMX に、同じレジストリの値を扱う設定がある。TemplateFile はそのファイル名 |
+| Firewall | 専用の画面（ファイアウォール） | ADMX には無いが、「セキュリティが強化された Windows Defender ファイアウォール」の画面で扱う場所にある |
+| Security | セキュリティの設定 | registry 以外の種類。ADMX を使わない。独自の Registry Values が画面に出るかまでは調べない |
+| Missing | 出ない | どれにも当たらない。書き込み先（Target）のレジストリで確かめる |
+
+`-CandidatePath` に、足りない ADMX を集めたフォルダー（ADMX が直下にあるもの）を渡すと、Missing の項目がどのファイルで表示できるようになるかを TemplateFile に出します。複数渡すと、先に書いたフォルダーを優先します。`powershell -File` から呼ぶときは 1 つしか渡せません。候補には次のものがあります。どちらも Microsoft のダウンロード センターにあり、このリポジトリには入れていません。
+
+- Security Compliance Toolkit のベースラインの ZIP にある `Templates` フォルダー（`SecGuide.admx`、`MSS-legacy.admx`）
+- Administrative Templates (.admx) for Windows 11 の MSI が置く `PolicyDefinitions` フォルダー
+
+設定名は、一致した ADMX の表示名を Windows の表示言語、英語の順に探し、無ければ定義の `description` を使います。Microsoft は、`C:\Windows\PolicyDefinitions` のファイルを新しい版に置き換えることを[サポートしていません](https://learn.microsoft.com/en-us/troubleshoot/windows-client/group-policy/create-and-manage-central-store)。
+
 ## GPO のバックアップの書き出し
 
 同じ定義から、ドメインの GPO に取り込めるバックアップを作れます。書き出しはファイルを作るだけで、実行したコンピューターの設定は変えません。管理者権限も LGPO.exe も要りません。

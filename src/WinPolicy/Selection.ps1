@@ -71,7 +71,7 @@ function Get-SelectedPolicy {
     if (!$KeepUser) {
         $users = @($active | Where-Object scope -eq user)
         if ($users.Count) {
-            Write-Warning "Skipping user policies, which only Test -Effective and Export support: $($users.id -join ', ')"
+            Write-Warning "Skipping user policies, which only Export and -Effective support: $($users.id -join ', ')"
             $active = @($active | Where-Object { $_.scope -ne 'user' })
             $visible = @($visible | Where-Object { $_.id -notin $users.id })
         }
