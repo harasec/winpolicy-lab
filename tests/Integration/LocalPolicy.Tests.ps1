@@ -209,6 +209,9 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         Invoke-WithSeededAudit 'before' {
             param($Before)
             $evidence = @(Get-AuditEvidence)
+            # Two empty readings would also be equal.
+            $evidence[0] | Should -Not -Be 'absent'
+            $evidence.Count | Should -BeGreaterThan 60
             Assert-RoundTrip $Before $definition {
                 Assert-Applied @(Set-LocalPolicy $definition $save $exe @Selection) $ExpectedCount
                 foreach ($label in 'applied','updated') {
@@ -221,6 +224,9 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                     if ($Selection.ContainsKey('Exclude')) {
                         Assert-Lines ($Before -match '^audit ') ($current -match '^audit ')
                         Assert-Lines ($Before -match '^file audit\.csv ') ($current -match '^file audit\.csv ')
+                    } else {
+                        $current | Should -Contain "audit $logonGuid 3"
+                        $current | Should -Not -Contain ($Before -match '^file audit\.csv ')[0]
                     }
                 }
             }
