@@ -6,6 +6,12 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         $definition = "$root/policies/baseline.json"
         $exe = "$root/tools/bin/LGPO.exe"
 
+        $logonGuid = '{0CCE9215-69AE-11D9-BED3-505054503030}'
+        $lockoutGuid = '{0CCE9217-69AE-11D9-BED3-505054503030}'
+        $fileSystemGuid = '{0CCE921D-69AE-11D9-BED3-505054503030}'
+        $registryGuid = '{0CCE921E-69AE-11D9-BED3-505054503030}'
+        $logoffGuid = '{0CCE9216-69AE-11D9-BED3-505054503030}'
+
         function Invoke-WithCleanup($Body,$Cleanup) {
             $failure = $null
             try { & $Body }
@@ -98,6 +104,53 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
                 Invoke-Lgpo $Exe @('/s',$File) | Out-Null
             } $Line $exe "$TestDrive/seed.inf"
         }
+        function Invoke-SeedAudit {
+            # Omit Logoff so a refresh must clear its default success setting.
+            $items = @(
+                @{description='Logon'; guid=$logonGuid; value=1}
+                @{description='Account Lockout'; guid=$lockoutGuid; value=1}
+                @{description='File System'; guid=$fileSystemGuid; value=3}
+                @{description='Registry'; guid=$registryGuid; value=2}
+            )
+            & $module {
+                param($Items,$Exe,$File)
+                Get-AuditPolicyText $Items | Set-Content -LiteralPath $File -Encoding ASCII
+                Invoke-Lgpo $Exe @('/ac',$File,'/e','audit') | Out-Null
+                Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
+            } $items $exe "$TestDrive/seed.csv"
+        }
+        function Get-AuditEvidence {
+            $file = "$env:SystemRoot/System32/GroupPolicy/Machine/Microsoft/Windows NT/Audit/audit.csv"
+            if (Test-Path -LiteralPath $file -PathType Leaf) {
+                [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
+            } else { 'absent' }
+            $lines = @(& "$env:SystemRoot/System32/auditpol.exe" /get /category:* /r)
+            if ($LASTEXITCODE -ne 0) { throw "auditpol /get failed ($LASTEXITCODE)" }
+            $lines -match '\S'
+        }
+        function Invoke-WithSeededAudit($Label,$Scenario) {
+            $original = @{}
+            Invoke-WithCleanup {
+                $original.Lines = @(Get-Observation 'original' $definition)
+                Invoke-SeedAudit
+                $seeded = @(Get-Observation $Label $definition)
+                $seeded | Should -Contain "audit $logonGuid 1"
+                $seeded | Should -Contain "audit $lockoutGuid 1"
+                $seeded | Should -Contain "other $fileSystemGuid 3"
+                $seeded | Should -Contain "other $registryGuid 2"
+                $seeded | Should -Contain "other $logoffGuid 0"
+                ($seeded -match '^file audit\.csv [0-9A-F]{64}$') | Should -Not -BeNullOrEmpty
+                Get-Content "$env:SystemRoot/System32/GroupPolicy/gpt.ini" -Raw |
+                    Should -Match '(?im)^\s*gPCMachineExtensionNames\s*=.*\{F3CCC681-B74C-4060-9F26-CD84525DCA2A\}'
+                & $Scenario $seeded
+            } {
+                if (Test-Path -LiteralPath "$run/original/state.xml") {
+                    Restore-LocalPolicy "$run/original" $exe
+                    Assert-Restored $original.Lines 'cleaned' $definition
+                }
+            }
+            Remove-Item -LiteralPath $run -Recurse -Force
+        }
         function Assert-Restored($Before,$Label,$DefinitionPath) {
             $after = @(Get-Observation $Label $DefinitionPath)
             # An empty registry.pol can remain. Compare its records, not its file hash.
@@ -143,6 +196,63 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
             Assert-Lines ($before -match '^other ') ($updated -match '^other ')
         }
         Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
+    BeforeDiscovery {
+        $auditCases = @(
+            @{Name='every item'; Selection=@{}; ExpectedCount=10}
+            @{Name='everything but audit'; Selection=@{Exclude='process-creation','logon','account-lockout'}; ExpectedCount=7}
+        )
+    }
+
+    It 'restores an existing audit policy after applying <Name>' -ForEach $auditCases {
+        Invoke-WithSeededAudit 'before' {
+            param($Before)
+            $evidence = @(Get-AuditEvidence)
+            Assert-RoundTrip $Before $definition {
+                Assert-Applied @(Set-LocalPolicy $definition $save $exe @Selection) $ExpectedCount
+                foreach ($label in 'applied','updated') {
+                    if ($label -eq 'updated') {
+                        & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
+                    }
+                    Assert-Applied @(Test-LocalPolicy $definition @Selection) $ExpectedCount
+                    $current = @(Get-Observation $label $definition)
+                    Assert-Lines ($Before -match '^other ') ($current -match '^other ')
+                    if ($Selection.ContainsKey('Exclude')) {
+                        Assert-Lines ($Before -match '^audit ') ($current -match '^audit ')
+                        Assert-Lines ($Before -match '^file audit\.csv ') ($current -match '^file audit\.csv ')
+                    }
+                }
+            }
+            Assert-Lines $evidence @(Get-AuditEvidence)
+        }
+    }
+
+    It 'restores audit values that had drifted from the policy after applying <Name>' -ForEach $auditCases {
+        Invoke-WithSeededAudit 'configured' {
+            param($Configured)
+            & $module {
+                param($FileSystem,$Logoff)
+                Invoke-Native auditpol.exe @('/set',"/subcategory:$FileSystem",'/success:disable','/failure:disable') | Out-Null
+                Invoke-Native auditpol.exe @('/set',"/subcategory:$Logoff",'/success:enable') | Out-Null
+            } $fileSystemGuid $logoffGuid
+            $before = @(Get-Observation 'before' $definition)
+            $before | Should -Contain "other $fileSystemGuid 0"
+            ($before -like "other $logoffGuid [13]") | Should -Not -BeNullOrEmpty
+            Assert-Lines ($Configured -match '^file audit\.csv ') ($before -match '^file audit\.csv ')
+
+            Invoke-WithCleanup {
+                Assert-Applied @(Set-LocalPolicy $definition $save $exe @Selection) $ExpectedCount
+                Test-Path -LiteralPath "$save/state.xml" | Should -BeTrue
+            } {
+                if (Test-Path -LiteralPath "$save/state.xml") { Restore-LocalPolicy $save $exe }
+            }
+            # With audit excluded, the forced refresh during Apply already cleared the drift.
+            if ($Selection.ContainsKey('Exclude')) { Assert-Restored $Configured 'after' $definition }
+            else { Assert-Restored $before 'after' $definition }
+            & $module { Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null }
+            Assert-Restored $Configured 'refreshed' $definition
+        }
     }
 
     It 'restores hidden lockout intervals when lockout was disabled' {
