@@ -35,6 +35,12 @@ function Restore-LocalPolicy {
     param($BackupPath,$LgpoPath,[switch]$Force)
     $PSBoundParameters
 }
+function Export-PolicyReport {
+    [CmdletBinding(SupportsShouldProcess)]
+    param($DefinitionPath,$ReportPath,$TemplatePath,$CandidatePath,$Profile,$Include,$Exclude,$ExceptionPath,[switch]$Effective)
+    if ($DefinitionPath -eq 'error') { throw 'report error' }
+    [pscustomobject]@{NonCompliant=1; Options=$PSBoundParameters}
+}
 function Export-GpoBackup {
     [CmdletBinding(SupportsShouldProcess)]
     param($DefinitionPath,$Path,$Name,$Profile,$Include,$Exclude,$ExceptionPath)
@@ -67,7 +73,7 @@ function Export-GpoBackup {
         $received.Count | Should -Be 2
         foreach ($path in $received) { Test-Path -LiteralPath $path -PathType Leaf | Should -BeTrue }
     }
-    It 'splits profiles under File and forwards Effective only for Test' {
+    It 'splits profiles under File and forwards Effective for Test' {
         $program = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
         & $program -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $entry -Action Test `
             -DefinitionPath profiles -Profile 'A,B' -Effective | Out-Null
@@ -132,6 +138,35 @@ function Export-GpoBackup {
             $LASTEXITCODE | Should -Be 1
         }
         foreach ($name in 'GpoPath','GpoName') {
+            $params = @{$name='x'}
+            & $entry -Action Test -DefinitionPath match @params 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+    }
+    It 'forwards report options and returns success even with drift' {
+        $params = @{
+            DefinitionPath='sample'; ReportPath='out.csv'; TemplatePath='local'; CandidatePath=@('first','second')
+            Profile='A,B'; Include='One,Two'; Exclude='Three'; ExceptionPath='skip.json'
+        }
+        $result = & $entry -Action Report @params -Effective -WhatIf -Confirm:$false
+        $LASTEXITCODE | Should -Be 0
+        $result.NonCompliant | Should -Be 1
+        foreach ($key in $params.Keys) { $result.Options[$key] -join ',' | Should -Be ($params[$key] -join ',') }
+        $result.Options.Effective | Should -BeTrue
+        $result.Options.WhatIf | Should -BeTrue
+        $result.Options.Confirm | Should -BeFalse
+        $result = & $entry -Action Report -ReportPath file.html
+        $LASTEXITCODE | Should -Be 0
+        $result.Options.ContainsKey('TemplatePath') | Should -BeFalse
+    }
+    It 'rejects invalid report arguments and propagates report failures' {
+        foreach ($params in @{}, @{ReportPath=' '}, @{ReportPath='a.csv'; BackupPath='save'},
+            @{ReportPath='a.csv'; LgpoPath='tool'}, @{ReportPath='a.csv'; GpoPath='gpo'},
+            @{ReportPath='a.csv'; DefinitionPath='error'}) {
+            & $entry -Action Report @params 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+        foreach ($name in 'ReportPath','TemplatePath','CandidatePath') {
             $params = @{$name='x'}
             & $entry -Action Test -DefinitionPath match @params 2>$null
             $LASTEXITCODE | Should -Be 1

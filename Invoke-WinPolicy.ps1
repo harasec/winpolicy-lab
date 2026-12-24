@@ -1,6 +1,6 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [Parameter(Mandatory)][ValidateSet('Test','Apply','Restore','Export')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Test','Apply','Restore','Export','Report')][string]$Action,
     [string]$DefinitionPath,
     [string]$BackupPath,
     [string]$LgpoPath,
@@ -11,7 +11,10 @@ param(
     [string]$ExceptionPath,
     [switch]$Effective,
     [string]$GpoPath,
-    [string]$GpoName
+    [string]$GpoName,
+    [string]$ReportPath,
+    [string]$TemplatePath,
+    [string[]]$CandidatePath
 )
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File.
@@ -21,14 +24,17 @@ try {
     if ($PSBoundParameters.ContainsKey('Force') -and $Action -ne 'Restore') {
         throw '-Force is only valid for Restore.'
     }
-    if ($PSBoundParameters.ContainsKey('Effective') -and $Action -ne 'Test') {
-        throw '-Effective is only valid for Test.'
+    if ($PSBoundParameters.ContainsKey('Effective') -and $Action -notin 'Test','Report') {
+        throw '-Effective is only valid for Test or Report.'
     }
     foreach ($name in 'GpoPath','GpoName') {
         if ($Action -ne 'Export' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is only valid for Export." }
     }
+    foreach ($name in 'ReportPath','TemplatePath','CandidatePath') {
+        if ($Action -ne 'Report' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is only valid for Report." }
+    }
     foreach ($name in 'BackupPath','LgpoPath') {
-        if ($Action -eq 'Export' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is not valid for Export." }
+        if ($Action -in 'Export','Report' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is not valid for $Action." }
     }
     $selection = @{}
     foreach ($name in 'Profile','Include','Exclude','ExceptionPath') {
@@ -54,7 +60,13 @@ try {
     } else {
         $options = @{WhatIf=$WhatIfPreference}
         if ($PSBoundParameters.ContainsKey('Confirm')) { $options.Confirm = $PSBoundParameters['Confirm'] }
-        if ($Action -eq 'Export') {
+        if ($Action -eq 'Report') {
+            if ([string]::IsNullOrWhiteSpace($ReportPath)) { throw 'Specify -ReportPath.' }
+            foreach ($name in 'TemplatePath','CandidatePath') {
+                if ($PSBoundParameters.ContainsKey($name)) { $options[$name] = $PSBoundParameters[$name] }
+            }
+            Export-PolicyReport -DefinitionPath $DefinitionPath -ReportPath $ReportPath -Effective:$Effective @selection @options
+        } elseif ($Action -eq 'Export') {
             if ([string]::IsNullOrWhiteSpace($GpoPath)) { throw 'Specify -GpoPath.' }
             if ([string]::IsNullOrWhiteSpace($GpoName)) { throw 'Specify -GpoName.' }
             Export-GpoBackup -DefinitionPath $DefinitionPath -Path $GpoPath -Name $GpoName @selection @options
