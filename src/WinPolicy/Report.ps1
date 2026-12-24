@@ -60,9 +60,30 @@ function Format-ReportTarget {
     "$hive\$($Item.key) : $($Item.name)"
 }
 
+function Get-AccountName {
+    param([string]$Sid)
+    [Security.Principal.SecurityIdentifier]::new($Sid).Translate([Security.Principal.NTAccount]).Value
+}
+
+function Format-ReportRight {
+    param($Value, $Cache)
+    if ($Value -is [array]) {
+        # PowerShell would otherwise flatten oneOf choices and drop empty assignments.
+        return ,@(foreach ($entry in $Value) { Format-ReportRight $entry $Cache })
+    }
+    if ($null -eq $Value -or $Value -notmatch $script:sidPattern) { return $Value }
+    if (!$Cache.ContainsKey($Value)) {
+        # An unreachable domain can make even a failed lookup expensive.
+        try { $Cache[$Value] = "$(Get-AccountName $Value) ($Value)" }
+        catch { $Cache[$Value] = $Value }
+    }
+    $Cache[$Value]
+}
+
 function Get-ReportRow {
     param($Items, $Results, $Templates, [switch]$Effective)
     $byId = @{}
+    $accounts = @{}
     foreach ($result in $Results) { $byId[$result.Id] = $result }
     foreach ($item in $Items) {
         $result = $byId[$item.id]
@@ -76,10 +97,20 @@ function Get-ReportRow {
         elseif ($template) { $template.Display }
         else { 'Missing' }
         $name = if ($template.Name) { $template.Name } else { $item.description }
+        $desired = $item.value
+        $actual = $result.Actual
+        $accept = $item.accept
+        if ($item.type -eq 'right') {
+            $desired = Format-ReportRight $desired $accounts
+            $actual = Format-ReportRight $actual $accounts
+            if ($null -ne $accept.oneOf) {
+                $accept = @{oneOf=(Format-ReportRight $accept.oneOf $accounts)}
+            }
+        }
         [pscustomobject]@{
             Ref=$item.ref; Id=$item.id; Name=$name; Description=$item.description; Target=(Format-ReportTarget $item)
             Type=$item.type; Scope=$scope
-            Desired=$item.value; Accept=(Format-ReportAccept $item.accept); Actual=$result.Actual
+            Desired=$desired; Accept=$accept; Actual=$actual
             PolicyValue=$result.PolicyValue; Status=$result.Status; Display=$display
             TemplateFile=$template.File; Reason=$result.Reason
         }
@@ -114,7 +145,9 @@ function ConvertTo-ReportCsv {
     $records = foreach ($row in $Rows) {
         $fields = [ordered]@{}
         foreach ($property in $row.PSObject.Properties) {
-            $fields[$property.Name] = Format-CsvCell $property.Value
+            $value = $property.Value
+            if ($property.Name -eq 'Accept') { $value = Format-ReportAccept $value }
+            $fields[$property.Name] = Format-CsvCell $value
         }
         [pscustomobject]$fields
     }
@@ -122,15 +155,66 @@ function ConvertTo-ReportCsv {
 }
 
 function Format-HtmlValue {
-    param($Value, [switch]$Audit)
+    param($Value, $Type, [switch]$Choice)
     if ($Value -is [array] -and $Value.Count) {
-        # A user policy returns one entry per distinct value, and an unset one is null.
-        return @(foreach ($entry in $Value) { Format-HtmlValue $entry }) -join '; '
+        $separator = if ($Choice) { '、' } else { '<br>' }
+        $parts = foreach ($entry in $Value) { Format-HtmlValue $entry $Type -Choice:$Choice }
+        return $parts -join $separator
     }
     $text = if ($null -eq $Value) { '値なし' }
+    elseif ($Value -is [array]) {
+        if ($Type -eq 'right') { '割り当てなし' } else { '空の一覧' }
+    }
     elseif ($Value -is [string] -and !$Value.Length) { '（空の文字列）' }
-    elseif ($Audit -and $Value -in 0,1,2,3) { @('監査なし','成功','失敗','成功と失敗')[[int]$Value] }
-    else { Format-ReportValue $Value }
+    elseif ($Type -eq 'audit' -and $Value -in 0,1,2,3) { @('監査なし','成功','失敗','成功と失敗')[[int]$Value] }
+    else { [string]$Value }
+    [Net.WebUtility]::HtmlEncode($text)
+}
+
+function Format-HtmlChoice {
+    param($Value, $Desired, $Type)
+    # Lists can be long and nearly equal, so show only what a choice adds to the desired value.
+    if ($Value -is [array] -and $Desired.Count) {
+        # -in follows the culture and can call two values equal that the verdict tells apart.
+        $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($entry in $Desired) { $null = $known.Add($entry) }
+        $extra = @($Value | Where-Object { !$known.Contains($_) })
+        $known.ExceptWith([string[]]$Value)
+        if (!$known.Count) {
+            if (!$extra.Count) { return 'あるべき値' }
+            return 'あるべき値 + ' + (Format-HtmlValue $extra $Type -Choice)
+        }
+    }
+    Format-HtmlValue $Value $Type -Choice
+}
+
+function Format-HtmlAccept {
+    param($Rule, $Type, $Desired)
+    if (!$Rule) { return '' }
+    if ($Type -eq 'audit' -and ($null -ne $Rule.min -or $null -ne $Rule.max)) {
+        # The numbers are flags, so a range says nothing to a reader.
+        $names = foreach ($value in 0..3) {
+            if (($null -eq $Rule.min -or $value -ge $Rule.min) -and ($null -eq $Rule.max -or $value -le $Rule.max)) {
+                Format-HtmlValue $value $Type
+            }
+        }
+        return $names -join ' または '
+    }
+    if ($null -ne $Rule.oneOf) {
+        $separator = if ($Desired -is [array]) { '<br>または ' } else { ' または ' }
+        $choices = foreach ($value in $Rule.oneOf) { Format-HtmlChoice $value $Desired $Type }
+        return $choices -join $separator
+    }
+    $text = if ($Rule.include) { 'ほかが加わっても合格' }
+    elseif ($null -ne $Rule.not) {
+        $names = @($Rule.not | Where-Object { $_.Length } | ForEach-Object { "「$_」" }) -join ''
+        if (!$names) { '空でない値' }
+        elseif ('' -in $Rule.not) { "${names}と空以外" }
+        else { "${names}以外" }
+    }
+    elseif ($null -ne $Rule.min -and $null -ne $Rule.max) { "$($Rule.min)〜$($Rule.max)" }
+    elseif ($null -ne $Rule.min) { "$($Rule.min) 以上" }
+    elseif ($null -ne $Rule.max) { "$($Rule.max) 以下" }
     [Net.WebUtility]::HtmlEncode($text)
 }
 
@@ -148,19 +232,19 @@ function ConvertTo-ReportHtmlRow {
         $name += '<small>' + [Net.WebUtility]::HtmlEncode($Row.Description) + '</small>'
     }
     $name += '<small class="target">' + [Net.WebUtility]::HtmlEncode($Row.Target) + '</small>'
-    $audit = $Row.Type -eq 'audit'
-    $desired = Format-HtmlValue $Row.Desired -Audit:$audit
+    $desired = Format-HtmlValue $Row.Desired $Row.Type
     # Leave a cell empty when nothing was read, so that it does not look like a missing value.
     $actual = $policy = ''
     if ($Row.Status -in 'Compliant','NonCompliant') {
-        $actual = Format-HtmlValue $Row.Actual -Audit:$audit
+        $actual = Format-HtmlValue $Row.Actual $Row.Type
         if ($Row.Type -eq 'registry' -and !$Effective) { $policy = Format-HtmlValue $Row.PolicyValue }
     }
-    $accept = [Net.WebUtility]::HtmlEncode($Row.Accept)
+    $accept = Format-HtmlAccept $Row.Accept $Row.Type $Row.Desired
+    $class = [Net.WebUtility]::HtmlEncode("$($Row.Status) $($Row.Display)")
     $file = [Net.WebUtility]::HtmlEncode($Row.TemplateFile)
     $reason = [Net.WebUtility]::HtmlEncode($Row.Reason)
     @"
-<tr class="$($Row.Status) $($Row.Display)">
+<tr class="$class">
 <td>$number</td><th scope="row">$name</th><td>$desired</td><td>$accept</td><td>$actual</td><td>$policy</td>
 <td class="status">$($statuses[$Row.Status])</td><td>$($displays[$Row.Display])</td><td>$file</td><td>$reason</td>
 </tr>
@@ -179,13 +263,15 @@ h2 { margin-top: 1.5rem; font-size: 1.1rem }
 p, ul { margin: .4rem 0 }
 label { display: inline-block; margin: 1rem 1rem 1rem 0; cursor: pointer }
 section { overflow-x: auto }
-table { width: 100%; min-width: 64rem; border-collapse: collapse; table-layout: fixed; font-size: .9rem }
+table { width: 100%; min-width: 84rem; border-collapse: collapse; table-layout: fixed; font-size: .9rem }
 th, td { text-align: left; vertical-align: top; padding: .5rem; border-bottom: 1px solid #b6c7d1; white-space: pre-wrap }
 thead { background: #203e54; color: white }
-thead th:first-child { width: 7% }
-thead th:nth-child(2) { width: 29% }
-thead th:nth-child(7) { width: 6% }
-thead th:nth-child(8), thead th:nth-child(9) { width: 11% }
+thead th { box-sizing: border-box }
+thead th:nth-child(1) { width: 6% }
+thead th:nth-child(2) { width: 15.5% }
+thead th:nth-child(3), thead th:nth-child(4), thead th:nth-child(5) { width: 15% }
+thead th:nth-child(6), thead th:nth-child(7), thead th:nth-child(10) { width: 5% }
+thead th:nth-child(8) { width: 8% }
 small { display: block; font-weight: normal; color: #43596a }
 .target { font-family: Consolas, monospace }
 tbody tr:nth-child(even) { background: #f1f6f8 }
@@ -197,11 +283,12 @@ tbody tr:nth-child(even) { background: #f1f6f8 }
   table, tbody, tr { display: block; min-width: 0 }
   thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
   tbody tr { border: 1px solid #b6c7d1; margin: .75rem 0 }
-  tbody tr > * { display: grid; grid-template-columns: 35% 1fr; gap: .5rem; width: auto }
+  tbody tr > * { display: table; table-layout: fixed; box-sizing: border-box; width: 100% }
   tbody tr > :empty { display: none }
-  tbody tr > ::before { color: #43596a; font-weight: normal }
+  tbody tr > ::before {
+    display: table-cell; vertical-align: top; width: 35%; padding-right: .5rem; color: #43596a; font-weight: normal
+  }
 $($labels -join "`n")
-  small { grid-column: 2 }
 }
 @media print {
   @page { size: landscape; margin: 10mm }
