@@ -119,7 +119,7 @@ function Set-LocalPolicy {
             $after = @(Get-PolicyResult $items)
             $failed = @($after | Where-Object { !$_.InDesiredState } | ForEach-Object { $_.Id })
             if ($failed.Count) { throw "Apply verification failed for $($failed -join ', ')." }
-            Save-AppliedFiles $backup
+            Save-AppliedFiles $backup $plan.Keys (Read-SecurityState $plan.SecurityItems $plan.SystemNames $temp)
         } catch { throw "Apply failed. Restore from $backup. $_" }
         $after
     } finally { Remove-WorkDirectory $temp }

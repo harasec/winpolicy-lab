@@ -10,6 +10,87 @@ InModuleScope WinPolicy {
             . "$((Get-Module WinPolicy).ModuleBase)/../../tests/Unit/Initialize-Fixture.ps1"
         }
 
+        It 'requires reverse order for separate changes under one registry key' {
+            $script:items[1].key = $script:items[0].key
+            Write-FixtureDefinition $script:items[0,1]
+            $second = "$script:dir/second"
+            Set-LocalPolicy $script:def @options -Include disable-llmnr
+            Set-LocalPolicy $script:def $second $script:exe -Include disable-autoplay
+            $script:sim.calls = @()
+            { Restore-LocalPolicy @options } | Should -Throw '*DNSClient*save*Restore*-Force*'
+            $script:sim.calls.Count | Should -Be 0
+            Should -Invoke Write-RawValue -Times 0
+            Test-Path "$script:backup/restoring.xml" | Should -BeFalse
+            Restore-LocalPolicy $second $script:exe
+            $script:sim.registry.EnableMulticast.Value | Should -Be 0
+            Restore-LocalPolicy @options
+            Restore-LocalPolicy @options
+            $script:sim.pol.Count | Should -Be 0
+            $script:sim.registry.EnableMulticast.Exists | Should -BeFalse
+            $script:sim.registry.NoDriveTypeAutoRun.Exists | Should -BeFalse
+        }
+        It 'requires reverse order for a key and its subkey' {
+            $script:items[1].key = "$($script:items[0].key)\Mid\Child"
+            Write-FixtureDefinition $script:items[0,1]
+            $second = "$script:dir/second"
+            Set-LocalPolicy $script:def @options -Include disable-llmnr
+            Set-LocalPolicy $script:def $second $script:exe -Include disable-autoplay
+            { Restore-LocalPolicy @options } | Should -Throw '*Mid\Child*Restore later backups first*'
+            Restore-LocalPolicy $second $script:exe
+            Restore-LocalPolicy @options
+            $script:sim.pol.Count | Should -Be 0
+        }
+        It 'accepts a key-only record that restoring a later backup leaves under the same key' {
+            Set-LocalPolicy $script:def @options -Include disable-llmnr
+            $child = @('Computer',"$($script:items[0].key)\child",'','EMPTY')
+            Write-FixturePol "$script:dir/Machine/registry.pol" (@($script:sim.pol) + $child)
+            Restore-LocalPolicy @options
+            $script:sim.registry.EnableMulticast.Exists | Should -BeFalse
+        }
+        It 'shortens a long list of changed records' {
+            Set-LocalPolicy $script:def @options -Include disable-llmnr
+            $extra = foreach ($name in 'a','b','c','d','e') { 'Computer'; $script:items[0].key; $name; 'DWORD:1' }
+            Write-FixturePol "$script:dir/Machine/registry.pol" (@($script:sim.pol) + $extra)
+            { Restore-LocalPolicy @options } | Should -Throw '*and 2 more changed after Apply*'
+        }
+        It 'reports each changed security and right id and accepts reordered SIDs' {
+            $right = @{id='batch';description='batch';type='right';name='SeBatchLogonRight';value=@('S-1-5-18','S-1-5-19')}
+            $items = @($script:items[4],$script:items[6],$right)
+            Write-FixtureDefinition $items
+            Set-LocalPolicy $script:def @options
+            $items[0].value = 12
+            $items[1].value = 3
+            $right.value = @('S-1-5-20')
+            Write-FixtureDefinition $items
+            $second = "$script:dir/second"
+            Set-LocalPolicy $script:def $second $script:exe
+            $script:sim.calls = @()
+            { Restore-LocalPolicy @options } | Should -Throw '*MinimumPasswordLength*SeBatchLogonRight*lm-compatibility*save*Restore*-Force*'
+            $script:sim.calls.Count | Should -Be 0
+            Restore-LocalPolicy $second $script:exe
+            $script:sim.rights.SeBatchLogonRight = '*S-1-5-19,*S-1-5-18'
+            Restore-LocalPolicy @options
+            Restore-LocalPolicy @options
+            $script:sim.minimum | Should -Be 8
+            $script:sim.registry.LmCompatibilityLevel.Exists | Should -BeFalse
+            $script:sim.rights.SeBatchLogonRight | Should -BeNullOrEmpty
+        }
+        It 'allows later changes with <Mode>' -ForEach @(
+            @{Mode='Force'; Force=$true}, @{Mode='an older backup'; Force=$false}
+        ) {
+            Set-LocalPolicy $script:def @options -Include disable-llmnr,password-length
+            if (!$Force) {
+                Remove-Item "$script:backup/applied.pol"
+                $files = Import-Clixml "$script:backup/applied.xml"
+                $files.Remove('Security')
+                $files | Export-Clixml "$script:backup/applied.xml" -Depth 4
+            }
+            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$script:items[0].key,'extra','DWORD:1')
+            $script:sim.minimum = 10
+            Restore-LocalPolicy @options -Force:$Force
+            $script:sim.minimum | Should -Be 8
+            $script:sim.pol.Count | Should -Be 0
+        }
         It 'blocks both apply and restore before any mutation on a lossy text conversion' {
             $item = $script:items[0]
             Mock Invoke-Native {
@@ -137,9 +218,10 @@ InModuleScope WinPolicy {
         It 'reports all differences and overrides the pending file selection with Force' {
             Set-LocalPolicy $script:def @options
             Set-Content "$script:dir/gpt.ini" 'later'
-            $script:sim.minimum = 15
-            $script:sim.lockout = 7
-            Mock Invoke-Native { } -ParameterFilter { $Arguments[0] -eq '/s' }
+            Mock Invoke-Native {
+                $script:sim.minimum = 15
+                $script:sim.lockout = 7
+            } -ParameterFilter { $Arguments[0] -eq '/s' }
             { Restore-LocalPolicy @options } | Should -Throw '*MinimumPasswordLength*LockoutBadCount*'
             Test-Path "$script:backup/restoring.xml" | Should -BeTrue
             Mock Invoke-Native { Invoke-FixtureNative $Program $Arguments } -ParameterFilter { $Arguments[0] -eq '/s' }
@@ -181,6 +263,8 @@ InModuleScope WinPolicy {
             } -ParameterFilter { $Arguments[0] -eq '/t' }
             { Restore-LocalPolicy @options } | Should -Throw '*template error*'
             Get-Content "$script:dir/gpt.ini" | Should -Be 'changed by restore'
+            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$script:items[0].key,'partial','DWORD:1')
+            $script:sim.minimum = 10
             Restore-LocalPolicy @options -WarningAction Stop
             Get-Content "$script:dir/gpt.ini" | Should -Be 'original'
         }

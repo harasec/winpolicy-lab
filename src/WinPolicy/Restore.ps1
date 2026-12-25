@@ -16,22 +16,56 @@ function Test-OriginalFile {
 }
 
 function Get-SkippedFiles {
-    param($Backup, $State, $Names, [switch]$Force)
-    if ($Force -or !$Names.Count) { return }
-    if (Test-Path -LiteralPath "$Backup/restoring.xml") {
-        $pending = Import-Clixml -LiteralPath "$Backup/restoring.xml"
+    param($Backup, $State, $Names, $Applied, $Pending)
+    if (!$Names.Count) { return }
+    if ($Pending) {
         # Older markers listed only the included files.
         foreach ($name in $Names) {
-            if ($name -in $pending.Skipped -or $name -notin $pending.Files) { $name }
+            if ($name -in $Pending.Skipped -or $name -notin $Pending.Files) { $name }
         }
         return
     }
-    if (!(Test-Path -LiteralPath "$Backup/applied.xml")) { return }
-    $applied = Import-Clixml -LiteralPath "$Backup/applied.xml"
+    if (!$Applied) { return }
     foreach ($name in $Names) {
         $current = Get-LocalFileState $name
-        if ($current.Exists -eq $applied[$name].Exists -and $current.Hash -eq $applied[$name].Hash) { continue }
+        if ($current.Exists -eq $Applied[$name].Exists -and $current.Hash -eq $Applied[$name].Hash) { continue }
         if (!(Test-OriginalFile $Backup $State $name $current)) { $name }
+    }
+}
+
+function Read-PolicyValue {
+    param($Path, $Keys)
+    # Clearing a key makes LGPO record its parent keys, which hold no value.
+    Read-RegistryPol $Path $Keys | Where-Object { $_.Name -or $_.Type -or $_.Size }
+}
+
+function Get-PolicyConflict {
+    param($Backup, $Keys)
+    if (!$Keys.Count -or !(Test-Path -LiteralPath "$Backup/applied.pol" -PathType Leaf)) { return }
+    $current = @(Read-PolicyValue (Join-Path (Get-PolicyRoot) $script:localFiles['registry.pol']) $Keys)
+    $diff = @(Compare-PolicyRecords @(Read-PolicyValue "$Backup/applied.pol" $Keys) $current)
+    if (!$diff.Count -or !(Compare-PolicyRecords @(Read-PolicyValue "$Backup/registry.pol" $Keys) $current)) { return }
+    $shown = @($diff | Select-Object -First 3)
+    if ($diff.Count -gt 3) { $shown += "and $($diff.Count - 3) more" }
+    "registry.pol: $($shown -join ', ')"
+}
+
+function Get-SecurityConflict {
+    param($Current, $Applied, $Original, $Raw)
+    foreach ($name in $Current.System.Keys) {
+        $value = $Current.System[$name]
+        if (![string]::Equals($value,$Applied.System[$name],[StringComparison]::Ordinal) -and
+            ![string]::Equals($value,$Original[$name],[StringComparison]::Ordinal)) { $name }
+    }
+    foreach ($name in $Current.Rights.Keys) {
+        $members = $Current.Rights[$name]
+        if (!(Test-PolicyEquality $members @($Applied.Rights[$name])) -and
+            !(Test-PolicyEquality $members @(Get-RightAssignment $Original $name))) { $name }
+    }
+    # An item id can hide a property of the table.
+    foreach ($id in $Current.Raw.PSBase.Keys) {
+        if (!(Test-RawEquality $Current.Raw[$id] $Applied.Raw[$id]) -and
+            !(Test-RawEquality $Current.Raw[$id] $Raw[$id])) { $id }
     }
 }
 
@@ -90,7 +124,13 @@ function Get-RestorePlan {
         }
     }
     # Resolve conflicts before even the LGPO conversion check.
-    $skipped = @(Get-SkippedFiles $Backup $state $names -Force:$Force)
+    $pending = $null
+    $applied = $null
+    if (!$Force) {
+        if (Test-Path -LiteralPath "$Backup/restoring.xml") { $pending = Import-Clixml -LiteralPath "$Backup/restoring.xml" }
+        elseif (Test-Path -LiteralPath "$Backup/applied.xml") { $applied = Import-Clixml -LiteralPath "$Backup/applied.xml" }
+    }
+    $skipped = @(Get-SkippedFiles $Backup $state $names $applied $pending)
     if ('audit.csv' -in $skipped) {
         $path = Join-Path (Get-PolicyRoot) $script:localFiles['audit.csv']
         throw "'$path' changed after Apply. Use -Force to overwrite it with the original from backup '$Backup' (remove if originally absent)."
@@ -101,6 +141,18 @@ function Get-RestorePlan {
     $savedSecurity = Read-Security "$Backup/security.inf" -AllowMissingRights:($items.type -notcontains 'right')
     $original = Get-CompleteSecurity $savedSecurity $security $state.Intervals
     $original.Rights = Import-SavedRight $security $state.Rights
+    $systemNames = @(Get-RestoredSystemName $security $original)
+    if ($applied) {
+        $conflicts = @(Get-PolicyConflict $Backup $keys)
+        if ($applied.Security -and $security.Count) {
+            $current = Read-SecurityState $security $systemNames $Temp
+            $conflicts += @(Get-SecurityConflict $current $applied.Security $original $state.Raw)
+        }
+        if ($conflicts.Count) {
+            throw "$($conflicts -join ', ') changed after Apply (backup '$Backup'). Restore later backups first. " +
+                'If there are none, something else made the change. Use -Force to discard it.'
+        }
+    }
     $policy = @{Entries=@(); Records=@()}
     if ($keys.Count) { $policy = Read-PolicyBackup $Backup $keys $Exe $Temp }
     $inf = @()
@@ -118,7 +170,7 @@ function Get-RestorePlan {
     }
     [pscustomobject]@{
         State=$state; Keys=$keys; Entries=$policy.Entries; Security=$original; SecurityItems=$security; Inf=$inf
-        SystemNames=@(Get-RestoredSystemName $security $original)
+        SystemNames=$systemNames
         RestoreAudit=$restoreAudit; Audit=(Read-AuditMap "$Backup/effective.csv")
         RawItems=$rawItems; Managed=$managed; Records=$policy.Records; RestoreFiles=$files; Skipped=$skipped
         Force=$Force

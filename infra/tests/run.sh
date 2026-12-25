@@ -48,7 +48,7 @@ check() {
     local expected=$1 actual=0
     export scenario=$2
     shift 2
-    rm -f "$work"/{request,ping,first,old,reboot,active,terminated,targets}
+    rm -f "$work"/{request,ping,first,old,reboot,active,terminated,targets,remote,original.zip}
     : > "$work/aws.log"
     : > "$work/tf.log"
     timeout 20 bash infra/session.sh "$@" > "$work/out" 2> "$work/err" || actual=$?
@@ -176,29 +176,51 @@ grep -q AccessDenied "$work/err"
 check 1 pending run -- 'hostname'
 [[ $(grep -c get-command-invocation "$work/aws.log") == 660 ]]
 
+check 1 oversized run -- "$(printf '%60000s' x)"
+grep -q '60000' "$work/err"
+[[ ! -s $work/aws.log ]]
+
+# shellcheck disable=SC2016
+assert_push() {
+    local count digest
+    count=$(grep -c WriteAllText "$work/remote")
+    [[ $(grep -c send-command "$work/aws.log") == $((count + 2)) ]]
+    [[ $(grep -F '$parts = Join-Path $destination' "$work/remote" | sort -u | wc -l) == 1 ]]
+    awk -F"'" '/WriteAllText/ {if ($2 != ++n) exit 1; printf "%s", $4}' "$work/remote" | base64 -d > "$work/files.zip"
+    cmp "$work/original.zip" "$work/files.zip"
+    digest=$(sha256sum "$work/files.zip")
+    grep -Fxq "\$count = $count" "$work/remote"
+    grep -Fxq "\$expected = '${digest%% *}'" "$work/remote"
+    sed '/WriteAllText/,$d' "$work/remote" > "$work/setup"
+    for token in 'C:\winpolicy-lab' 'S-1-5-32-544' 'S-1-5-18' 'FullControl' 'ContainerInherit' 'ObjectInherit' \
+        "SetAccessRuleProtection(\$true, \$false)" "CreateDirectory(\$destination, \$acl)" \
+        'ReparsePoint' 'GetOwner(' 'GetSecurityDescriptorSddlForm(' 'New-Item -ItemType Directory -Path $parts'; do
+        grep -Fq "$token" "$work/setup"
+    done
+    jq -jr '.Parameters.commands[0]' "$work/request" > "$work/final"
+    sed '/Expand-Archive/,$d' "$work/final" > "$work/before-expand"
+    for token in '1..$count' 'ReadAllText((Join-Path $parts $index))' 'Get-FileHash -LiteralPath $zip -Algorithm SHA256' \
+        "throw 'ZIP SHA256 mismatch'"; do
+        grep -Fq "$token" "$work/before-expand"
+    done
+    grep -Fq 'Expand-Archive -LiteralPath $zip -DestinationPath $destination' "$work/final"
+    sed '1,/finally/d' "$work/final" | grep -F 'Remove-Item -LiteralPath $parts -Recurse -Force' >/dev/null
+    diff -u <(printf '%s\n' Invoke-WinPolicy.ps1 policies/test.json src/test.psm1 tests/test.ps1 tools/example.ps1 "$@" | sort) \
+        <(unzip -Z1 "$work/files.zip" | sort)
+}
+
 mkdir -p tests/Unit
 touch policies/test.json src/test.psm1 tools/example.ps1 tools/excluded.exe tests/test.ps1 tests/Unit/excluded.ps1 Invoke-WinPolicy.ps1
 check 0 zip push
-jq -jr '.Parameters.commands[0]' "$work/request" > "$work/remote"
-sed -n "s/^\\\$encoded = '\\(.*\\)'$/\\1/p" "$work/remote" | base64 -d > "$work/files.zip"
-digest=$(sha256sum "$work/files.zip")
-grep -Fq "\$expected = '${digest%% *}'" "$work/remote"
-# shellcheck disable=SC2016
-grep -Fq 'Get-FileHash -LiteralPath $zip -Algorithm SHA256' "$work/remote"
-sed '/Expand-Archive/,$d' "$work/remote" > "$work/before-expand"
-for token in 'C:\winpolicy-lab' 'S-1-5-32-544' 'S-1-5-18' 'FullControl' 'ContainerInherit' 'ObjectInherit' \
-    "SetAccessRuleProtection(\$true, \$false)" "CreateDirectory(\$destination, \$acl)" \
-    'ReparsePoint' 'GetOwner(' 'GetSecurityDescriptorSddlForm('; do
-    grep -Fq "$token" "$work/before-expand"
-done
-# shellcheck disable=SC2016
-grep -Fq 'Expand-Archive -LiteralPath $zip -DestinationPath $destination' "$work/remote"
-diff -u <(printf '%s\n' Invoke-WinPolicy.ps1 policies/test.json src/test.psm1 tests/test.ps1 tools/example.ps1 | sort) \
-    <(unzip -Z1 "$work/files.zip" | sort)
+assert_push
 head -c 50000 /dev/urandom > src/large
-check 1 oversized push
-grep -q '60000' "$work/err"
-[[ ! -s $work/aws.log ]]
+check 0 oversized push
+assert_push src/large
+[[ $(grep -c WriteAllText "$work/remote") -gt 1 ]]
+head -c 90000 /dev/urandom >> src/large
+check 19 part_failure push
+[[ $(grep -c send-command "$work/aws.log") == 3 && $(grep -c WriteAllText "$work/remote") == 2 ]]
+[[ $(grep -c Expand-Archive "$work/remote") == 0 ]]
 
 check 0 removed down
 assert_cleanup

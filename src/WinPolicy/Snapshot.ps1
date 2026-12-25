@@ -15,14 +15,18 @@ function Remove-WorkDirectory {
     catch { Write-Warning "Cannot remove temporary directory '$Path': $_" -WarningAction Continue }
 }
 
+function Export-SecurityPolicy {
+    param($Path, $Log)
+    Invoke-Native secedit.exe @('/export','/cfg',$Path,'/areas','SECURITYPOLICY','USER_RIGHTS','/log',$Log,'/quiet') | Out-Null
+    Read-Security $Path
+}
+
 function Export-EffectivePolicy {
     param($Path)
-    $security = Join-Path $Path 'security.inf'
+    $security = Export-SecurityPolicy (Join-Path $Path 'security.inf') (Join-Path $Path 'export.log')
     $audit = Join-Path $Path 'effective.csv'
-    $log = Join-Path $Path 'export.log'
-    Invoke-Native secedit.exe @('/export','/cfg',$security,'/areas','SECURITYPOLICY','USER_RIGHTS','/log',$log,'/quiet') | Out-Null
     Invoke-Native auditpol.exe @('/backup',"/file:$audit") | Out-Null
-    [pscustomobject]@{Security=(Read-Security $security); Audit=(Read-AuditMap $audit)}
+    [pscustomobject]@{Security=$security; Audit=(Read-AuditMap $audit)}
 }
 
 function Format-PolicyResult {
@@ -170,11 +174,31 @@ function Get-LocalFileState {
     @{Exists=$exists; Hash=$hash}
 }
 
+function Read-SecurityState {
+    param($Items, $Names, $Temp)
+    # Restore writes the lockout values back together, so $Names can exceed the names of $Items.
+    $state = @{System=@{}; Rights=@{}; Raw=@{}}
+    $rights = @($Items | Where-Object type -eq right)
+    if ($Names.Count -or $rights.Count) {
+        $export = Export-SecurityPolicy (Join-Path $Temp 'state.inf') (Join-Path $Temp 'state.log')
+        $security = Get-CompleteSecurity $export $Items
+        foreach ($name in $Names) { $state.System[$name] = $security[$name] }
+        foreach ($item in $rights) { $state.Rights[$item.name] = @(Get-RightAssignment $security $item.name) }
+    }
+    foreach ($item in $Items | Where-Object { $_.key }) { $state.Raw[$item.id] = Read-RawValue $item }
+    $state
+}
+
 function Save-AppliedFiles {
-    param($Backup)
+    param($Backup, $Keys, $Security)
     $files = @{}
     foreach ($name in 'gpt.ini','audit.csv') { $files[$name] = Get-LocalFileState $name }
+    if ($Keys.Count) {
+        $pol = Join-Path (Get-PolicyRoot) $script:localFiles['registry.pol']
+        [IO.File]::Copy($pol,"$Backup/applied.pol")
+    }
+    $files.Security = $Security
     # Keep the original backup usable if recording the applied state fails.
-    $files | Export-Clixml -LiteralPath "$Backup/applied.tmp" -Depth 4 -NoClobber
+    $files | Export-Clixml -LiteralPath "$Backup/applied.tmp" -Depth 8 -NoClobber
     [IO.File]::Move("$Backup/applied.tmp","$Backup/applied.xml")
 }

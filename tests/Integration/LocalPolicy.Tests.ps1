@@ -198,6 +198,39 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         Remove-Item -LiteralPath $run -Recurse -Force
     }
 
+    It 'restores two changes to <Name> only in reverse order' -ForEach @(
+        @{Name='one key'; Child=''; Message='*WinPolicyTest*Restore later backups first*'}
+        @{Name='a key and its subkey'; Child='\Mid\Child'; Message='*WinPolicyTest*Restore later backups first*'}
+        @{Name='the lockout values'; Message='*LockoutDuration*Restore later backups first*'}
+    ) {
+        $key = 'Software\Policies\WinPolicyTest\' + [guid]::NewGuid().ToString('N')
+        $fixture = "$TestDrive/order.json"
+        $items = if ($null -ne $Child) {
+            @{id='first'; description='fixture'; type='registry'; key=$key; name='first'; kind='DWORD'; value=1}
+            @{id='second'; description='fixture'; type='registry'; key="$key$Child"; name='second'; kind='DWORD'; value=1}
+        } else {
+            $lockout = @{description='fixture'; type='security'; section='System Access'}
+            $lockout + @{id='first'; name='LockoutBadCount'; value=7}
+            $lockout + @{id='second'; name='LockoutDuration'; value=47}
+        }
+        ConvertTo-Json -InputObject $items | Set-Content $fixture -Encoding UTF8
+        $before = @(Get-Observation 'before' $fixture)
+        $second = "$run/second"
+        Invoke-WithCleanup {
+            Assert-Applied @(Set-LocalPolicy $fixture $save $exe -Include first) 1
+            Assert-Applied @(Set-LocalPolicy $fixture $second $exe -Include second) 1
+            { Restore-LocalPolicy $save $exe } | Should -Throw $Message
+            Assert-Applied @(Test-LocalPolicy $fixture) 2
+        } {
+            Invoke-ForEvery @($second,$save) {
+                param($Path)
+                if (Test-Path -LiteralPath "$Path/state.xml") { Restore-LocalPolicy $Path $exe }
+            }
+        }
+        Assert-Restored $before 'after' $fixture
+        Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
     BeforeDiscovery {
         $auditCases = @(
             @{Name='every item'; Selection=@{}; ExpectedCount=10}

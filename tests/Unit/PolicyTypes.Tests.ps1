@@ -221,7 +221,7 @@ InModuleScope WinPolicy {
             $script:sim.guest='guest'
             $script:sim.rights.SeDenyBatchLogonRight='*S-1-1-0'
             Mock Invoke-Native {} -ParameterFilter { $Arguments[0] -eq '/s' }
-            { Restore-LocalPolicy @options } | Should -Throw '*NewGuestName*SeDenyBatchLogonRight*'
+            { Restore-LocalPolicy @options -Force } | Should -Throw '*NewGuestName*SeDenyBatchLogonRight*'
         }
         It 'restores an omitted right with only an empty assignment in the template' {
             Write-FixtureDefinition @{id='b';description='b';type='right';name='SeDenyBatchLogonRight';value=@('S-1-5-32-546')}

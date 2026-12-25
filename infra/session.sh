@@ -194,53 +194,77 @@ status() {
 }
 
 push_files() {
-    local digest
+    local digest batch part count=0
     (
         cd "$root"
         shopt -s nullglob
         local tools=(tools/*.ps1)
         ((${#tools[@]})) || fail 'tools/*.ps1 がありません。'
         [[ ! -L tools ]] || fail 'tools は実ディレクトリにしてください。'
-        # CI runs the unit tests, and with them the archive exceeds the size of one command.
+        # CI runs the unit tests separately.
         find policies src tests "${tools[@]}" Invoke-WinPolicy.ps1 -path tests/Unit -prune -o -type f -print0 > "$tmp/files"
         xargs -0 -r zip -q -X "$tmp/lab.zip" < "$tmp/files"
     )
     digest=$(sha256sum "$tmp/lab.zip")
-    {
-        printf "\$expected = '%s'\n" "${digest%% *}"
-        printf "\$encoded = '"
-        base64 -w 0 "$tmp/lab.zip"
-        printf "'\n"
-        cat <<'PS'
+    batch=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    # Base64 needs no JSON escaping. Leave room for the script and request metadata.
+    base64 -w 56000 "$tmp/lab.zip" > "$tmp/parts"
+    cat > "$tmp/paths.ps1" <<'PS'
 $ErrorActionPreference = 'Stop'
-$zip = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.zip')
+$destination = 'C:\winpolicy-lab'
+PS
+    printf "\$parts = Join-Path \$destination '.push-%s'\n" "$batch" >> "$tmp/paths.ps1"
+    {
+        cat "$tmp/paths.ps1"
+        cat <<'PS'
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+$allowed = 'S-1-5-32-544', 'S-1-5-18'
+foreach ($sid in $allowed) {
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        [Security.Principal.SecurityIdentifier]::new($sid), 'FullControl',
+        'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+}
+# CreateDirectory ignores the supplied ACL if the path already exists.
+$dir = [IO.Directory]::CreateDirectory($destination, $acl)
+if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw 'Unexpected reparse point'
+}
+$actual = $dir.GetAccessControl()
+if ($actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $allowed -or
+    $actual.GetSecurityDescriptorSddlForm('Access') -cne $acl.GetSecurityDescriptorSddlForm('Access')) {
+    throw 'Unexpected destination owner or permissions'
+}
+[void](New-Item -ItemType Directory -Path $parts)
+PS
+    } > "$tmp/push.ps1"
+    invoke "$1" "$tmp/push.ps1" || return $?
+
+    while IFS= read -r part; do
+        ((++count))
+        {
+            cat "$tmp/paths.ps1"
+            printf "[IO.File]::WriteAllText((Join-Path \$parts '%d'), '%s')\n" "$count" "$part"
+        } > "$tmp/push.ps1"
+        invoke "$1" "$tmp/push.ps1" </dev/null || return $?
+    done < "$tmp/parts"
+
+    {
+        cat "$tmp/paths.ps1"
+        printf "\$expected = '%s'\n\$count = %d\n" "${digest%% *}" "$count"
+        cat <<'PS'
 try {
-    [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String($encoded))
+    $encoded = foreach ($index in 1..$count) {
+        [IO.File]::ReadAllText((Join-Path $parts $index))
+    }
+    $zip = Join-Path $parts 'lab.zip'
+    [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String(($encoded -join '')))
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
         throw 'ZIP SHA256 mismatch'
     }
-    $destination = 'C:\winpolicy-lab'
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    $allowed = 'S-1-5-32-544', 'S-1-5-18'
-    foreach ($sid in $allowed) {
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-            [Security.Principal.SecurityIdentifier]::new($sid), 'FullControl',
-            'ContainerInherit, ObjectInherit', 'None', 'Allow'))
-    }
-    # CreateDirectory ignores the supplied ACL if the path already exists.
-    $dir = [IO.Directory]::CreateDirectory($destination, $acl)
-    if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw 'Unexpected reparse point'
-    }
-    $actual = $dir.GetAccessControl()
-    if ($actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $allowed -or
-        $actual.GetSecurityDescriptorSddlForm('Access') -cne $acl.GetSecurityDescriptorSddlForm('Access')) {
-        throw 'Unexpected destination owner or permissions'
-    }
     Expand-Archive -LiteralPath $zip -DestinationPath $destination -Force
 } finally {
-    Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $parts -Recurse -Force
 }
 PS
     } > "$tmp/push.ps1"
