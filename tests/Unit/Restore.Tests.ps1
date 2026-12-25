@@ -29,6 +29,30 @@ InModuleScope WinPolicy {
             $script:sim.registry.EnableMulticast.Exists | Should -BeFalse
             $script:sim.registry.NoDriveTypeAutoRun.Exists | Should -BeFalse
         }
+        It 'requires reverse order for a key and its subkey' {
+            $script:items[1].key = "$($script:items[0].key)\Mid\Child"
+            Write-FixtureDefinition $script:items[0,1]
+            $second = "$script:dir/second"
+            Set-LocalPolicy $script:def @options -Include disable-llmnr
+            Set-LocalPolicy $script:def $second $script:exe -Include disable-autoplay
+            { Restore-LocalPolicy @options } | Should -Throw '*Mid\Child*Restore later backups first*'
+            Restore-LocalPolicy $second $script:exe
+            Restore-LocalPolicy @options
+            $script:sim.pol.Count | Should -Be 0
+        }
+        It 'accepts a key-only record that restoring a later backup leaves under the same key' {
+            Set-LocalPolicy $script:def @options -Include disable-llmnr
+            $child = @('Computer',"$($script:items[0].key)\child",'','EMPTY')
+            Write-FixturePol "$script:dir/Machine/registry.pol" (@($script:sim.pol) + $child)
+            Restore-LocalPolicy @options
+            $script:sim.registry.EnableMulticast.Exists | Should -BeFalse
+        }
+        It 'shortens a long list of changed records' {
+            Set-LocalPolicy $script:def @options -Include disable-llmnr
+            $extra = foreach ($name in 'a','b','c','d','e') { 'Computer'; $script:items[0].key; $name; 'DWORD:1' }
+            Write-FixturePol "$script:dir/Machine/registry.pol" (@($script:sim.pol) + $extra)
+            { Restore-LocalPolicy @options } | Should -Throw '*and 2 more changed after Apply*'
+        }
         It 'reports each changed security and right id and accepts reordered SIDs' {
             $right = @{id='batch';description='batch';type='right';name='SeBatchLogonRight';value=@('S-1-5-18','S-1-5-19')}
             $items = @($script:items[4],$script:items[6],$right)
@@ -41,7 +65,7 @@ InModuleScope WinPolicy {
             $second = "$script:dir/second"
             Set-LocalPolicy $script:def $second $script:exe
             $script:sim.calls = @()
-            { Restore-LocalPolicy @options } | Should -Throw '*password-length*lm-compatibility*batch*save*Restore*-Force*'
+            { Restore-LocalPolicy @options } | Should -Throw '*MinimumPasswordLength*SeBatchLogonRight*lm-compatibility*save*Restore*-Force*'
             $script:sim.calls.Count | Should -Be 0
             Restore-LocalPolicy $second $script:exe
             $script:sim.rights.SeBatchLogonRight = '*S-1-5-19,*S-1-5-18'

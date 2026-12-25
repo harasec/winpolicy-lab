@@ -95,7 +95,13 @@ function Invoke-FixtureNative($Program,$Arguments) {
                 $data = @($lines | Where-Object { $_ })
                 for ($i=0; $i -lt $data.Count; $i+=4) {
                     $action = $data[$i+3]
-                    if ($action -eq 'CLEAR') { $script:sim.pol = @(); continue }
+                    if ($action -eq 'CLEAR') {
+                        $rows = $script:sim.pol
+                        $script:sim.pol = @(for ($j=0; $j -lt $rows.Count; $j+=4) {
+                            if (!(Test-PolicyKey $rows[$j+1] $data[$i+1])) { $rows[$j..($j+3)] }
+                        })
+                        continue
+                    }
                     $script:sim.pol += $data[$i..($i+3)]
                     if ($action -eq 'DELETEALLVALUES') {
                         foreach ($item in $script:items | Where-Object { $_.key -eq $data[$i+1] }) {

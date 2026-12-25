@@ -33,39 +33,39 @@ function Get-SkippedFiles {
     }
 }
 
-function Get-RestoreConflict {
-    param($Backup, $Keys, $Items, $State, $Original, $Values, $Temp)
-    if ($Keys.Count -and (Test-Path -LiteralPath "$Backup/applied.pol" -PathType Leaf)) {
-        $pol = Join-Path (Get-PolicyRoot) $script:localFiles['registry.pol']
-        $current = @(Read-RegistryPol $pol $Keys)
-        $applied = @(Read-RegistryPol "$Backup/applied.pol" $Keys)
-        $diff = @(Compare-PolicyRecords $applied $current)
-        if ($diff.Count -and (Compare-PolicyRecords @(Read-RegistryPol "$Backup/registry.pol" $Keys) $current)) {
-            "registry.pol: $($diff -join ', ')"
-        }
+function Read-PolicyValue {
+    param($Path, $Keys)
+    # Clearing a key makes LGPO record its parent keys, which hold no value.
+    Read-RegistryPol $Path $Keys | Where-Object { $_.Name -or $_.Type -or $_.Size }
+}
+
+function Get-PolicyConflict {
+    param($Backup, $Keys)
+    if (!$Keys.Count -or !(Test-Path -LiteralPath "$Backup/applied.pol" -PathType Leaf)) { return }
+    $current = @(Read-PolicyValue (Join-Path (Get-PolicyRoot) $script:localFiles['registry.pol']) $Keys)
+    $diff = @(Compare-PolicyRecords @(Read-PolicyValue "$Backup/applied.pol" $Keys) $current)
+    if (!$diff.Count -or !(Compare-PolicyRecords @(Read-PolicyValue "$Backup/registry.pol" $Keys) $current)) { return }
+    $shown = @($diff | Select-Object -First 3)
+    if ($diff.Count -gt 3) { $shown += "and $($diff.Count - 3) more" }
+    "registry.pol: $($shown -join ', ')"
+}
+
+function Get-SecurityConflict {
+    param($Current, $Applied, $Original, $Raw)
+    foreach ($name in $Current.System.Keys) {
+        $value = $Current.System[$name]
+        if (![string]::Equals($value,$Applied.System[$name],[StringComparison]::Ordinal) -and
+            ![string]::Equals($value,$Original[$name],[StringComparison]::Ordinal)) { $name }
     }
-    if (!$Values) { return }
-    $targets = @($Items | Where-Object { $Values.ContainsKey($_.id) })
-    if ($targets | Where-Object { !$_.key }) {
-        $export = Export-SecurityPolicy (Join-Path $Temp 'current.inf') (Join-Path $Temp 'current.log')
-        $security = Get-CompleteSecurity $export $targets
-        $hidden = Get-UnreadableSystemName $targets $security
-        $skipped = Get-UnreadableSystemName $targets $Original
+    foreach ($name in $Current.Rights.Keys) {
+        $members = $Current.Rights[$name]
+        if (!(Test-PolicyEquality $members @($Applied.Rights[$name])) -and
+            !(Test-PolicyEquality $members @(Get-RightAssignment $Original $name))) { $name }
     }
-    foreach ($item in $targets) {
-        $name = $item.name
-        $id = $item.id
-        if ($item.type -eq 'right') {
-            $members = @(Get-RightAssignment $security $name)
-            if ((Test-PolicyEquality $members @($Values[$id])) -or
-                (Test-PolicyEquality $members @(Get-RightAssignment $Original $name))) { continue }
-        } elseif ($item.key) {
-            $raw = Read-RawValue $item
-            if ((Test-RawEquality $raw $Values[$id]) -or (Test-RawEquality $raw $State.Raw[$id])) { continue }
-        } elseif ($name -in $hidden,$skipped -or
-            (Test-PolicyEquality $security[$name] $Values[$id]) -or
-            (Test-PolicyEquality $security[$name] $Original[$name])) { continue }
-        $id
+    # An item id can hide a property of the table.
+    foreach ($id in $Current.Raw.PSBase.Keys) {
+        if (!(Test-RawEquality $Current.Raw[$id] $Applied.Raw[$id]) -and
+            !(Test-RawEquality $Current.Raw[$id] $Raw[$id])) { $id }
     }
 }
 
@@ -141,10 +141,16 @@ function Get-RestorePlan {
     $savedSecurity = Read-Security "$Backup/security.inf" -AllowMissingRights:($items.type -notcontains 'right')
     $original = Get-CompleteSecurity $savedSecurity $security $state.Intervals
     $original.Rights = Import-SavedRight $security $state.Rights
+    $systemNames = @(Get-RestoredSystemName $security $original)
     if ($applied) {
-        $conflicts = @(Get-RestoreConflict $Backup $keys $security $state $original $applied.Security $Temp)
+        $conflicts = @(Get-PolicyConflict $Backup $keys)
+        if ($applied.Security -and $security.Count) {
+            $current = Read-SecurityState $security $systemNames $Temp
+            $conflicts += @(Get-SecurityConflict $current $applied.Security $original $state.Raw)
+        }
         if ($conflicts.Count) {
-            throw "$($conflicts -join ', ') changed after Apply (backup '$Backup'). Restore later backups first. Use -Force to discard the changes."
+            throw "$($conflicts -join ', ') changed after Apply (backup '$Backup'). Restore later backups first. " +
+                'If there are none, something else made the change. Use -Force to discard it.'
         }
     }
     $policy = @{Entries=@(); Records=@()}
@@ -164,7 +170,7 @@ function Get-RestorePlan {
     }
     [pscustomobject]@{
         State=$state; Keys=$keys; Entries=$policy.Entries; Security=$original; SecurityItems=$security; Inf=$inf
-        SystemNames=@(Get-RestoredSystemName $security $original)
+        SystemNames=$systemNames
         RestoreAudit=$restoreAudit; Audit=(Read-AuditMap "$Backup/effective.csv")
         RawItems=$rawItems; Managed=$managed; Records=$policy.Records; RestoreFiles=$files; Skipped=$skipped
         Force=$Force

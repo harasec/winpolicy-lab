@@ -43,6 +43,35 @@ InModuleScope WinPolicy {
             } -ParameterFilter { $Arguments[0] -eq '/s' }
         }
 
+        It 'compares every lockout value that a restore writes back, even for one changed item' -ForEach @(
+            @{First='lockout-threshold'; Later='duration'; Changed='LockoutDuration'; Threshold=0}
+            @{First='duration'; Later='lockout-threshold'; Changed='LockoutBadCount'; Threshold=3}
+        ) {
+            $script:sim.lockout = $Threshold
+            $second = "$script:dir/second"
+            Set-LocalPolicy $script:def @options -Include $First
+            Set-LocalPolicy $script:def $second $script:exe -Include $Later
+            $script:sim.calls = @()
+            { Restore-LocalPolicy @options } | Should -Throw "*$Changed changed after Apply*"
+            $script:sim.calls.Count | Should -Be 0
+            Restore-LocalPolicy $second $script:exe
+            Restore-LocalPolicy @options
+            Restore-LocalPolicy @options
+            $script:sim.lockout | Should -Be $Threshold
+            if ($Threshold) {
+                $script:sim.intervals.LockoutDuration | Should -Be '42'
+                $script:sim.intervals.ResetLockoutCount | Should -Be '23'
+            }
+        }
+        It 'stops before any change when a readable setting became hidden' {
+            $script:sim.lockout = 3
+            Set-LocalPolicy $script:def @options -Include admin
+            $script:sim.lockout = 0
+            $script:sim.calls = @()
+            { Restore-LocalPolicy @options } | Should -Throw '*AllowAdministratorLockout changed after Apply*'
+            $script:sim.calls.Count | Should -Be 0
+            Test-Path "$script:backup/restoring.xml" | Should -BeFalse
+        }
         It 'warns once on backup and skips an unreadable setting alone on restore' {
             Write-FixtureDefinition @($admin)
             Backup-LocalPolicy $script:def $script:backup -WarningVariable saved
