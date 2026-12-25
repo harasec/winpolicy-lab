@@ -46,6 +46,26 @@ InModuleScope WinPolicy {
             $rows[0].Type | Should -Be 1
             $rows[1].Name | Should -BeExactly 'named'
         }
+        It 'keeps an unnamed record that has <Name>' -ForEach @(
+            @{Name='a type but no data'; Action='EMPTY'; Type=3; Size=0}
+            @{Name='data but no type'; Action='DWORD:1'; Type=0; Size=4}
+        ) {
+            Write-FixturePol $path @('Computer','K','',$Action)
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $bytes[20] = $Type
+            [IO.File]::WriteAllBytes($path,$bytes)
+            $rows = @(Read-RegistryPol $path)
+            $rows.Count | Should -Be 1
+            $rows[0].Type | Should -Be $Type
+            $rows[0].Size | Should -Be $Size
+        }
+        It 'checks the end of a record that holds only a key' {
+            Write-FixturePol $path @('Computer','K','','EMPTY')
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $bytes[32] = 255
+            [IO.File]::WriteAllBytes($path,$bytes)
+            { Read-RegistryPol $path } | Should -Throw '*Invalid registry.pol*'
+        }
         It 'rejects malformed headers, strings, delimiters, lengths and trailing bytes' {
             Write-FixturePol $path @('Computer','K','V','DWORD:1')
             $bytes = [IO.File]::ReadAllBytes($path)
