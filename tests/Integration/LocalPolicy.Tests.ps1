@@ -198,6 +198,32 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         Remove-Item -LiteralPath $run -Recurse -Force
     }
 
+    It 'applies a setting to a key above one that was restored' {
+        $key = 'Software\Policies\WinPolicyTest\' + [guid]::NewGuid().ToString('N')
+        $fixture = "$TestDrive/parent.json"
+        ConvertTo-Json -InputObject @(
+            @{id='child'; description='fixture'; type='registry'; key="$key\Mid\Child"; name='child'; kind='DWORD'; value=1}
+            @{id='parent'; description='fixture'; type='registry'; key=$key; name='parent'; kind='DWORD'; value=1}
+        ) | Set-Content $fixture -Encoding UTF8
+        $before = @(Get-Observation 'before' $fixture)
+        $child = "$run/child"
+        Invoke-WithCleanup {
+            Assert-Applied @(Set-LocalPolicy $fixture $child $exe -Include child) 1
+        } {
+            if (Test-Path -LiteralPath "$child/state.xml") { Restore-LocalPolicy $child $exe }
+        }
+        # Clearing the child makes LGPO record the key above it without a value.
+        $pol = [IO.File]::ReadAllBytes("$env:SystemRoot/System32/GroupPolicy/Machine/registry.pol")
+        [Text.Encoding]::Unicode.GetString($pol) | Should -Match ([regex]::Escape("[$key\Mid`0;`0;"))
+        Invoke-WithCleanup {
+            Assert-Applied @(Set-LocalPolicy $fixture $save $exe -Include parent) 1
+        } {
+            if (Test-Path -LiteralPath "$save/state.xml") { Restore-LocalPolicy $save $exe }
+        }
+        Assert-Restored $before 'after' $fixture
+        Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
     It 'restores two changes to <Name> only in reverse order' -ForEach @(
         @{Name='one key'; Child=''; Message='*WinPolicyTest*Restore later backups first*'}
         @{Name='a key and its subkey'; Child='\Mid\Child'; Message='*WinPolicyTest*Restore later backups first*'}

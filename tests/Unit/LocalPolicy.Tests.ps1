@@ -147,6 +147,13 @@ InModuleScope WinPolicy {
             $script:sim.registry.ContainsKey($entry.name) | Should -BeFalse
             Should -Invoke Write-RawValue -Times 0
         }
+        It 'applies and restores a setting whose key already has a record without a value' {
+            Write-FixturePol "$script:dir/Machine/registry.pol" @('Computer',$script:items[0].key,'','EMPTY')
+            Set-LocalPolicy $script:def @options -Include disable-llmnr
+            $script:sim.registry.EnableMulticast.Value | Should -Be 0
+            Restore-LocalPolicy @options
+            $script:sim.registry.EnableMulticast.Exists | Should -BeFalse
+        }
         It 'checks a manual backup for unreadable and unsupported records without LGPO' {
             $pol = "$script:dir/Machine/registry.pol"
             Set-Content $pol 'invalid'

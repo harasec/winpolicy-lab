@@ -33,18 +33,12 @@ function Get-SkippedFiles {
     }
 }
 
-function Read-PolicyValue {
-    param($Path, $Keys)
-    # Clearing a key makes LGPO record its parent keys, which hold no value.
-    Read-RegistryPol $Path $Keys | Where-Object { $_.Name -or $_.Type -or $_.Size }
-}
-
 function Get-PolicyConflict {
     param($Backup, $Keys)
     if (!$Keys.Count -or !(Test-Path -LiteralPath "$Backup/applied.pol" -PathType Leaf)) { return }
-    $current = @(Read-PolicyValue (Join-Path (Get-PolicyRoot) $script:localFiles['registry.pol']) $Keys)
-    $diff = @(Compare-PolicyRecords @(Read-PolicyValue "$Backup/applied.pol" $Keys) $current)
-    if (!$diff.Count -or !(Compare-PolicyRecords @(Read-PolicyValue "$Backup/registry.pol" $Keys) $current)) { return }
+    $current = @(Read-RegistryPol (Join-Path (Get-PolicyRoot) $script:localFiles['registry.pol']) $Keys)
+    $diff = @(Compare-PolicyRecords @(Read-RegistryPol "$Backup/applied.pol" $Keys) $current)
+    if (!$diff.Count -or !(Compare-PolicyRecords @(Read-RegistryPol "$Backup/registry.pol" $Keys) $current)) { return }
     $shown = @($diff | Select-Object -First 3)
     if ($diff.Count -gt 3) { $shown += "and $($diff.Count - 3) more" }
     "registry.pol: $($shown -join ', ')"

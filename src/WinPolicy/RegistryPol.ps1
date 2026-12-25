@@ -47,6 +47,8 @@ function Read-RegistryPol {
             if ($reader.ReadUInt16() -ne 93) {
                 throw "Expected closing bracket for '$(Format-PolicyRecordName $key $name)'."
             }
+            # A record without a name, type or data only creates its key. LGPO adds them above a cleared key.
+            if (!$name -and !$type -and !$size) { continue }
             if ($null -eq $Keys -or (Test-PolicyKey $key $Keys)) {
                 [pscustomobject]@{Key=$key; Name=$name; Type=$type; Size=$size; Data=$data}
             }
