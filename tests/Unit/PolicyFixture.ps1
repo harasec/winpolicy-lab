@@ -92,11 +92,10 @@ function Invoke-FixtureNative($Program,$Arguments) {
             $lines = @(Get-Content -LiteralPath $Arguments[1] -Encoding Unicode)
             if ($op -eq '/t') {
                 $script:sim.text = $lines
-                $script:sim.pol = @()
                 $data = @($lines | Where-Object { $_ })
                 for ($i=0; $i -lt $data.Count; $i+=4) {
                     $action = $data[$i+3]
-                    if ($action -eq 'CLEAR') { continue }
+                    if ($action -eq 'CLEAR') { $script:sim.pol = @(); continue }
                     $script:sim.pol += $data[$i..($i+3)]
                     if ($action -eq 'DELETEALLVALUES') {
                         foreach ($item in $script:items | Where-Object { $_.key -eq $data[$i+1] }) {

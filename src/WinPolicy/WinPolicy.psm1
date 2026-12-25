@@ -116,10 +116,12 @@ function Set-LocalPolicy {
         try {
             Invoke-PolicyChange $changes $backup $exe $temp $plan.Security
             Invoke-Native gpupdate.exe @('/force','/target:computer','/wait:-1') | Out-Null
-            $after = @(Get-PolicyResult $items)
+            $values = @{}
+            foreach ($item in $plan.SecurityItems) { $values[$item.id] = $null }
+            $after = @(Get-PolicyResult $items -Applied $values)
             $failed = @($after | Where-Object { !$_.InDesiredState } | ForEach-Object { $_.Id })
             if ($failed.Count) { throw "Apply verification failed for $($failed -join ', ')." }
-            Save-AppliedFiles $backup
+            Save-AppliedFiles $backup $plan.Keys $values
         } catch { throw "Apply failed. Restore from $backup. $_" }
         $after
     } finally { Remove-WorkDirectory $temp }

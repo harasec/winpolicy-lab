@@ -15,14 +15,18 @@ function Remove-WorkDirectory {
     catch { Write-Warning "Cannot remove temporary directory '$Path': $_" -WarningAction Continue }
 }
 
+function Export-SecurityPolicy {
+    param($Path, $Log)
+    Invoke-Native secedit.exe @('/export','/cfg',$Path,'/areas','SECURITYPOLICY','USER_RIGHTS','/log',$Log,'/quiet') | Out-Null
+    Read-Security $Path
+}
+
 function Export-EffectivePolicy {
     param($Path)
-    $security = Join-Path $Path 'security.inf'
+    $security = Export-SecurityPolicy (Join-Path $Path 'security.inf') (Join-Path $Path 'export.log')
     $audit = Join-Path $Path 'effective.csv'
-    $log = Join-Path $Path 'export.log'
-    Invoke-Native secedit.exe @('/export','/cfg',$security,'/areas','SECURITYPOLICY','USER_RIGHTS','/log',$log,'/quiet') | Out-Null
     Invoke-Native auditpol.exe @('/backup',"/file:$audit") | Out-Null
-    [pscustomobject]@{Security=(Read-Security $security); Audit=(Read-AuditMap $audit)}
+    [pscustomobject]@{Security=$security; Audit=(Read-AuditMap $audit)}
 }
 
 function Format-PolicyResult {
@@ -38,7 +42,7 @@ function Format-PolicyResult {
 }
 
 function Get-PolicyResult {
-    param($Items, [switch]$Effective)
+    param($Items, [switch]$Effective, $Applied)
     $temp = New-WorkDirectory
     try {
         $export = Export-EffectivePolicy $temp
@@ -60,7 +64,8 @@ function Get-PolicyResult {
                 $actual = $result.Actual
                 $valid = $result.Valid
             } elseif ($item.key) {
-                $raw = ConvertTo-RegistryObservation (Read-RawValue $item)
+                $stored = Read-RawValue $item
+                $raw = ConvertTo-RegistryObservation $stored
                 $actual = $raw.Value
                 $valid = Test-RegistryState $item $raw
                 if ($item.type -eq 'registry' -and !$Effective) {
@@ -77,6 +82,14 @@ function Get-PolicyResult {
                     elseif ($text -match '\A-?[0-9]+\z') { $actual = [int]$text }
                 }
                 $valid = Test-Acceptance $item $actual
+            }
+            # Keep the exact values used for verification, before registry and INF normalization.
+            if ($Applied -and $Applied.ContainsKey($item.id)) {
+                if ($item.type -eq 'right') {
+                    Assert-ResolvedMember $actual $item.name
+                    $Applied[$item.id] = $actual
+                } elseif ($item.key) { $Applied[$item.id] = $stored }
+                else { $Applied[$item.id] = $text }
             }
             Format-PolicyResult $item $actual $policyValue $valid -NotEvaluated:$notEvaluated
         }
@@ -171,10 +184,15 @@ function Get-LocalFileState {
 }
 
 function Save-AppliedFiles {
-    param($Backup)
+    param($Backup, $Keys, $Values)
     $files = @{}
     foreach ($name in 'gpt.ini','audit.csv') { $files[$name] = Get-LocalFileState $name }
+    if ($Keys.Count) {
+        $pol = Join-Path (Get-PolicyRoot) $script:localFiles['registry.pol']
+        [IO.File]::Copy($pol,"$Backup/applied.pol")
+    }
+    if ($Values.PSBase.Count) { $files.Security = $Values }
     # Keep the original backup usable if recording the applied state fails.
-    $files | Export-Clixml -LiteralPath "$Backup/applied.tmp" -Depth 4 -NoClobber
+    $files | Export-Clixml -LiteralPath "$Backup/applied.tmp" -Depth 8 -NoClobber
     [IO.File]::Move("$Backup/applied.tmp","$Backup/applied.xml")
 }

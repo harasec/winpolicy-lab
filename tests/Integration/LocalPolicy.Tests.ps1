@@ -198,6 +198,30 @@ Describe 'Windows Server local policy round trip' -Skip:$skip {
         Remove-Item -LiteralPath $run -Recurse -Force
     }
 
+    It 'restores two changes under one key only in reverse order' {
+        $key = 'Software\Policies\WinPolicyTest\' + [guid]::NewGuid().ToString('N')
+        $fixture = "$TestDrive/order.json"
+        $items = foreach ($id in 'first','second') {
+            @{id=$id; description='fixture'; type='registry'; key=$key; name=$id; kind='DWORD'; value=1}
+        }
+        ConvertTo-Json -InputObject $items | Set-Content $fixture -Encoding UTF8
+        $before = @(Get-Observation 'before' $fixture)
+        $second = "$run/second"
+        Invoke-WithCleanup {
+            Assert-Applied @(Set-LocalPolicy $fixture $save $exe -Include first) 1
+            Assert-Applied @(Set-LocalPolicy $fixture $second $exe -Include second) 1
+            { Restore-LocalPolicy $save $exe } | Should -Throw '*WinPolicyTest*Restore*-Force*'
+            Assert-Applied @(Test-LocalPolicy $fixture) 2
+        } {
+            Invoke-ForEvery @($second,$save) {
+                param($Path)
+                if (Test-Path -LiteralPath "$Path/state.xml") { Restore-LocalPolicy $Path $exe }
+            }
+        }
+        Assert-Restored $before 'after' $fixture
+        Remove-Item -LiteralPath $run -Recurse -Force
+    }
+
     BeforeDiscovery {
         $auditCases = @(
             @{Name='every item'; Selection=@{}; ExpectedCount=10}
