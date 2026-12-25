@@ -34,6 +34,18 @@ InModuleScope WinPolicy {
             $rows[5].Data.Length | Should -Be 0
             @(Read-RegistryPol $path).Count | Should -Be 7
         }
+        It 'ignores records that hold only a key' {
+            Write-FixturePol $path @(
+                'Computer','K','','EMPTY'
+                'Computer','K\Child','','EMPTY'
+                'Computer','K','','SZ:default'
+                'Computer','K','named','EMPTY'
+            )
+            $rows = @(Read-RegistryPol $path @('K'))
+            $rows.Count | Should -Be 2
+            $rows[0].Type | Should -Be 1
+            $rows[1].Name | Should -BeExactly 'named'
+        }
         It 'rejects malformed headers, strings, delimiters, lengths and trailing bytes' {
             Write-FixturePol $path @('Computer','K','V','DWORD:1')
             $bytes = [IO.File]::ReadAllBytes($path)

@@ -47,6 +47,8 @@ function Read-RegistryPol {
             if ($reader.ReadUInt16() -ne 93) {
                 throw "Expected closing bracket for '$(Format-PolicyRecordName $key $name)'."
             }
+            # Clearing a key makes LGPO record the keys above it. Such a record holds no setting.
+            if (!$name -and !$type -and !$size) { continue }
             if ($null -eq $Keys -or (Test-PolicyKey $key $Keys)) {
                 [pscustomobject]@{Key=$key; Name=$name; Type=$type; Size=$size; Data=$data}
             }
