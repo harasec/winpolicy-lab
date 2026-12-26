@@ -287,6 +287,11 @@ case $4 in
         if [[ $scenario == secret ]]; then echo "{\"account\":\"labpromoter\",\"secret\":\"x' ; calc\"}"
         else echo '{"account":"labpromoter","secret":"UGFzc3dvcmQ="}'; fi ;;
     *'repadmin.exe /kcc'*) [[ $scenario != replication && $2 == dc ]] ;;
+    *PollDsNow*)
+        [[ $scenario != sysvol || $2 != dc2 ]]
+        [[ $4 =~ -Stamp\ \'([0-9]+)\'(\ -Wait)?$ ]]
+        # Every step of one run must look for the same mark.
+        printf '%s %s%s\n' "$2" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$work/sysvol" ;;
     *'did not become ready'*) if [[ $scenario == waiting ]]; then echo 192.0.2.9; else printf '10.0.0.6\r\n'; fi ;;
     *'-ServerAddresses $Servers.IPAddressToString'*)
         [[ $scenario != dns && $4 == *"-Servers '10.0.0."[56]"','"* ]]
@@ -325,13 +330,19 @@ second() {
     export scenario=$1
     bash infra/domain.sh 2 > "$work/out" 2> "$work/err" || return $?
 }
-for case in second_ok nohost forest reboot_dc2 secret promote forwarder restart cleanup waiting dns replication; do
-    rm -f "$work"/{account,promoted,forwarder,controller,dns}
+for case in second_ok nohost forest reboot_dc2 secret promote forwarder restart cleanup waiting dns replication sysvol; do
+    rm -f "$work"/{account,promoted,forwarder,controller,dns,sysvol}
     actual=0
     second "$case" || actual=$?
     [[ $actual == "$([[ $case == second_ok ]] && echo 0 || echo 1)" ]]
     if [[ $case == cleanup ]]; then grep -q '昇格用のアカウントが残っています' "$work/err"; else [[ ! -e $work/account ]]; fi
     if [[ $case == nohost ]]; then [[ $(tail -n 1 "$work/calls") == 'run dc2' ]]; fi
+    if [[ $case == second_ok ]]; then
+        read -r _ stamp < "$work/sysvol"
+        [[ $(< "$work/sysvol") == "dc $stamp"$'\n'"dc2 $stamp -Wait"$'\n'"dc $stamp -Wait" ]]
+    fi
+    # The run ends with the second controller, although the first one would answer.
+    if [[ $case == sysvol ]]; then [[ $(cut -d' ' -f1 "$work/sysvol") == dc ]]; fi
     if grep -qE 'c2VjcmV0|UGFzc3dvcmQ=' "$work/out" "$work/err"; then echo 'NG domain 2 (secret printed)' >&2; exit 1; fi
     : > "$work/calls"
     second second_again
