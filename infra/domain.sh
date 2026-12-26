@@ -97,3 +97,8 @@ remote dc Set-LabDns.ps1 "-Servers '$second','127.0.0.1'"
 remote dc2 Set-LabDns.ps1 "-Servers '$address','127.0.0.1'"
 remote member Set-LabDns.ps1 "-Servers '$address','$second'"
 remote dc Wait-LabReplication.ps1
+# The files of the group policies travel apart from the directory.
+stamp=$(date -u +%s)
+remote dc Sync-LabSysvol.ps1 "-Stamp '$stamp'"
+remote dc2 Sync-LabSysvol.ps1 "-Stamp '$stamp' -Wait"
+remote dc Sync-LabSysvol.ps1 "-Stamp '$stamp' -Wait"
