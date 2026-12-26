@@ -288,7 +288,7 @@ case $4 in
         else echo '{"account":"labpromoter","secret":"UGFzc3dvcmQ="}'; fi ;;
     *'repadmin.exe /kcc'*) [[ $scenario != replication && $2 == dc ]] ;;
     *PollDsNow*)
-        [[ $scenario != sysvol || $4 != *' -Wait' ]]
+        [[ $scenario != sysvol || $2 != dc2 ]]
         [[ $4 =~ -Stamp\ \'([0-9]+)\'(\ -Wait)?$ ]]
         # Every step of one run must look for the same mark.
         printf '%s %s%s\n' "$2" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$work/sysvol" ;;
@@ -341,6 +341,8 @@ for case in second_ok nohost forest reboot_dc2 secret promote forwarder restart 
         read -r _ stamp < "$work/sysvol"
         [[ $(< "$work/sysvol") == "dc $stamp"$'\n'"dc2 $stamp -Wait"$'\n'"dc $stamp -Wait" ]]
     fi
+    # The run ends with the second controller, although the first one would answer.
+    if [[ $case == sysvol ]]; then [[ $(cut -d' ' -f1 "$work/sysvol") == dc ]]; fi
     if grep -qE 'c2VjcmV0|UGFzc3dvcmQ=' "$work/out" "$work/err"; then echo 'NG domain 2 (secret printed)' >&2; exit 1; fi
     : > "$work/calls"
     second second_again
