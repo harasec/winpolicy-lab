@@ -11,6 +11,7 @@ case $1 in
         [[ $AWS_PROFILE == winpolicy && $* == 'output -json instance_ids' ]]
         [[ $scenario != output_failure ]] || exit 1
         case $scenario in
+            domain_second) echo '{"dc":"i-aaaaaaaa","dc2":"i-cccccccc","member":"i-bbbbbbbb"}' ;;
             domain*) echo '{"dc":"i-aaaaaaaa","member":"i-bbbbbbbb"}' ;;
             no_output) echo '{}' ;;
             *) echo '{"server":"i-aaaaaaaa"}' ;;
@@ -26,6 +27,7 @@ case $1 in
             if [[ $* == *'-var=session_active=true'* ]]; then
                 touch "$work/active"
                 [[ $scenario == domain* || $* != *'-var=domain'* ]]
+                [[ $scenario == domain_second || $* != *'-var=controllers'* ]]
                 [[ $scenario != tf_failure ]] || exit 42
             else
                 [[ $* == *'-var=session_active=false'* ]]

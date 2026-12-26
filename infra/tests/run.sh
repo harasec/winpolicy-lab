@@ -91,8 +91,16 @@ grep -q '^winpolicy apply .*-var=session_active=true' "$work/tf.log"
 check 0 domain up --domain
 grep -q '^winpolicy apply .*-var=session_active=true .*-var=domain=true' "$work/tf.log"
 [[ $(sort "$work/targets") == $'i-aaaaaaaa\ni-bbbbbbbb' && -f $work/active ]]
+[[ $(cat "$work/tf.log") != *controllers* ]]
+check 0 domain_second up --domain 2
+grep -q '^winpolicy apply .*-var=session_active=true .*-var=domain=true -var=controllers=2' "$work/tf.log"
+[[ $(sort "$work/targets") == $'i-aaaaaaaa\ni-bbbbbbbb\ni-cccccccc' && -f $work/active ]]
 check 1 domain_offline up --domain
 assert_cleanup
+for count in 1 3 two; do
+    check 1 invalid up --domain "$count"
+    [[ ! -s $work/tf.log ]]
+done
 check 1 no_output up
 assert_cleanup
 check 1 invalid up --other
@@ -149,6 +157,9 @@ check 0 domain_run run member -- 'hostname'
 [[ $(cat "$work/targets") == i-bbbbbbbb ]]
 check 0 domain_run run dc -- 'hostname'
 [[ $(cat "$work/targets") == i-aaaaaaaa ]]
+check 1 domain_run run dc2 -- 'hostname'
+grep -q '起動中のホスト: dc、member' "$work/err"
+[[ ! -s $work/aws.log ]]
 for name in '' other; do
     # shellcheck disable=SC2086
     check 1 domain_run run $name -- 'hostname'
@@ -254,24 +265,50 @@ cat > infra/session.sh <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s %s\n' "$1" "$2" >> "$work/calls"
-if [[ $1 == reboot ]]; then [[ $scenario != "reboot_$2" ]]; exit; fi
+if [[ $1 == reboot ]]; then
+    [[ $scenario != "reboot_$2" && ( $scenario != restart || ! -f $work/promoted ) ]]
+    if [[ $2 == dc2 && -f $work/promoted ]]; then
+        # Like the first controller, the second one needs a forwarder before its first start.
+        [[ -f $work/forwarder ]]
+        touch "$work/controller"
+    fi
+    exit
+fi
 printf '%s' "$4" > "$work/last"
 case $4 in
     *Install-ADDSForest*) [[ $scenario != forest ]] ;;
+    *Install-ADDSDomainController*)
+        [[ $scenario != promote && -f $work/account && $4 == *"-Account 'labpromoter' -Secret 'UGFzc3dvcmQ='" ]]
+        touch "$work/promoted" ;;
+    'Set-DnsServerForwarder -IPAddress 169.254.169.253') [[ $scenario != forwarder && $2 == dc2 ]]; touch "$work/forwarder" ;;
+    *Remove-ADUser*' -Remove') [[ $scenario != cleanup ]]; rm -f "$work/account" ;;
+    *Remove-ADUser*)
+        touch "$work/account"
+        if [[ $scenario == secret ]]; then echo "{\"account\":\"labpromoter\",\"secret\":\"x' ; calc\"}"
+        else echo '{"account":"labpromoter","secret":"UGFzc3dvcmQ="}'; fi ;;
+    *'repadmin.exe /kcc'*) [[ $scenario != replication && $2 == dc ]] ;;
+    *'did not become ready'*) if [[ $scenario == waiting ]]; then echo 192.0.2.9; else printf '10.0.0.6\r\n'; fi ;;
+    *'-ServerAddresses $Servers.IPAddressToString'*)
+        [[ $scenario != dns && $4 == *"-Servers '10.0.0."[56]"','"* ]]
+        printf '%s %s\n' "$2" "${4##*\} }" >> "$work/dns" ;;
+    *lab-promoted) if [[ -f $work/promoted ]]; then printf 'True\r\n'; else printf 'False\r\n'; fi ;;
     *'djoin.exe @join'*)
-        [[ $4 == *"-Computer 'EC2AMAZ-TEST'" ]]
+        # Joining a promoted server again would break it.
+        [[ $4 == *"-Computer 'EC2AMAZ-TEST'" || ( $4 == *"-Computer 'EC2AMAZ-DC2'" && ! -f $work/promoted ) ]]
         if [[ $scenario == address ]]; then echo '{"address":"192.0.2.1","blob":"c2VjcmV0"}'
         elif [[ $scenario == blob ]]; then echo "{\"address\":\"10.0.0.5\",\"blob\":\"x' ; calc\"}"
         elif [[ $scenario == noise ]]; then printf 'WARNING: x\r\n{"address":"10.0.0.5","blob":"c2VjcmV0"}\r\n'
         elif [[ $scenario == silent ]]; then echo 'WARNING: x'
         else echo '{"address":"10.0.0.5","blob":"c2VjcmV0"}'; fi ;;
-    *DomainRole) if [[ $scenario == again ]]; then printf '5\r\n'; else printf '2\r\n'; fi ;;
+    *DomainRole) if [[ $scenario == nohost && $2 == dc2 ]]; then exit 1; fi
+        if [[ ( $2 == dc && $scenario == again* ) || ( $2 == dc2 && -f $work/controller ) ]]; then printf '5\r\n'; else printf '2\r\n'; fi ;;
     *'djoin.exe /requestODJ'*) [[ $scenario != join && $4 == *"-DnsServer '10.0.0.5' -Blob 'c2VjcmV0'" ]] ;;
     '$env:COMPUTERNAME')
-        if [[ $scenario == name ]]; then echo "x'; calc"; else printf 'EC2AMAZ-TEST\r\n'; fi ;;
+        if [[ $scenario == name ]]; then echo "x'; calc"; elif [[ $2 == dc2 ]]; then printf 'EC2AMAZ-DC2\r\n'; else printf 'EC2AMAZ-TEST\r\n'; fi ;;
     *Test-ComputerSecureChannel*) [[ $scenario != trust ]] ;;
 esac
 SH
+grep -Fq "Remove-ADUser" "$source/domain/New-LabPromoter.ps1"
 for case in 'ok 0 8' 'noise 0 8' 'again 0 6' 'forest 1 2' 'reboot_dc 1 3' 'name 1 4' 'address 1 5' 'blob 1 5' 'silent 1 5' \
     'join 1 6' 'reboot_member 1 7' 'trust 1 8'; do
     read -r scenario expected calls <<<"$case"
@@ -283,4 +320,28 @@ for case in 'ok 0 8' 'noise 0 8' 'again 0 6' 'forest 1 2' 'reboot_dc 1 3' 'name 
     if grep -q c2VjcmV0 "$work/out" "$work/err"; then echo 'NG domain (secret printed)' >&2; exit 1; fi
     printf 'OK domain / %s\n' "$scenario"
 done
+# With a second controller, every failure can be continued, and the temporary administrator never stays.
+second() {
+    export scenario=$1
+    bash infra/domain.sh 2 > "$work/out" 2> "$work/err" || return $?
+}
+for case in second_ok nohost forest reboot_dc2 secret promote forwarder restart cleanup waiting dns replication; do
+    rm -f "$work"/{account,promoted,forwarder,controller,dns}
+    actual=0
+    second "$case" || actual=$?
+    [[ $actual == "$([[ $case == second_ok ]] && echo 0 || echo 1)" ]]
+    if [[ $case == cleanup ]]; then grep -q '昇格用のアカウントが残っています' "$work/err"; else [[ ! -e $work/account ]]; fi
+    if [[ $case == nohost ]]; then [[ $(tail -n 1 "$work/calls") == 'run dc2' ]]; fi
+    if grep -qE 'c2VjcmV0|UGFzc3dvcmQ=' "$work/out" "$work/err"; then echo 'NG domain 2 (secret printed)' >&2; exit 1; fi
+    : > "$work/calls"
+    second second_again
+    [[ -f $work/controller && ! -e $work/account ]]
+    printf 'OK domain 2 / %s\n' "$case"
+done
+actual=0
+bash infra/domain.sh 3 > "$work/out" 2> "$work/err" || actual=$?
+[[ $actual == 1 ]]
+[[ $(sort -u "$work/dns") == "dc -Servers '10.0.0.6','127.0.0.1'
+dc2 -Servers '10.0.0.5','127.0.0.1'
+member -Servers '10.0.0.5','10.0.0.6'" ]]
 echo '全試験 OK'

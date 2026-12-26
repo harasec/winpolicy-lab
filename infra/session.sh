@@ -314,8 +314,11 @@ down() {
 host=''
 domain=()
 case "$action ${1:-}" in
-    'up --domain') domain=(-var=domain=true); shift ;;
-    'push dc'|'push member'|'run dc'|'run member'|'reboot dc'|'reboot member'|'rdp dc'|'rdp member') host=$1; shift ;;
+    'up --domain')
+        domain=(-var=domain=true); shift
+        if [[ ${1:-} == 2 ]]; then domain+=(-var=controllers=2); shift; fi ;;
+    push\ dc|push\ dc2|push\ member|run\ dc|run\ dc2|run\ member|reboot\ dc|reboot\ dc2|reboot\ member|rdp\ dc|rdp\ dc2|rdp\ member)
+        host=$1; shift ;;
 esac
 [[ $action == run || $action == network || $# == 0 ]] || fail '余分な引数があります。'
 case "$action" in
@@ -349,7 +352,7 @@ case "$action" in
         push_files "$id"
         ;;
     run)
-        [[ ${1:-} == -- && $# -ge 2 ]] || fail '使い方: session.sh run [dc|member] -- <PowerShell>'
+        [[ ${1:-} == -- && $# -ge 2 ]] || fail '使い方: session.sh run [dc|dc2|member] -- <PowerShell>'
         shift
         id=$(host_id)
         printf '%s' "$*" > "$tmp/run.ps1"
@@ -369,5 +372,5 @@ case "$action" in
             --document-name AWS-StartPortForwardingSession --parameters "$params"
         ;;
     down) down ;;
-    *) fail '使い方: session.sh {network [--apply]|up [--domain]|status|push [host]|run [host] -- <PowerShell>|reboot [host]|rdp [host]|down}' ;;
+    *) fail '使い方: session.sh {network [--apply]|up [--domain [2]]|status|push [host]|run [host] -- <PowerShell>|reboot [host]|rdp [host]|down}' ;;
 esac
