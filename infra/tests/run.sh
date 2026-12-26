@@ -267,7 +267,11 @@ set -euo pipefail
 printf '%s %s\n' "$1" "$2" >> "$work/calls"
 if [[ $1 == reboot ]]; then
     [[ $scenario != "reboot_$2" && ( $scenario != restart || ! -f $work/promoted ) ]]
-    if [[ $2 == dc2 && -f $work/promoted ]]; then touch "$work/controller"; fi
+    if [[ $2 == dc2 && -f $work/promoted ]]; then
+        # Like the first controller, the second one needs a forwarder before its first start.
+        [[ -f $work/forwarder ]]
+        touch "$work/controller"
+    fi
     exit
 fi
 printf '%s' "$4" > "$work/last"
@@ -275,13 +279,14 @@ case $4 in
     *Install-ADDSForest*) [[ $scenario != forest ]] ;;
     *Install-ADDSDomainController*)
         [[ $scenario != promote && -f $work/account && $4 == *"-Account 'labpromoter' -Secret 'UGFzc3dvcmQ='" ]]
-        touch "$work/promoted"
-        [[ $scenario != forwarder ]] ;;
+        touch "$work/promoted" ;;
+    'Set-DnsServerForwarder -IPAddress 169.254.169.253') [[ $scenario != forwarder && $2 == dc2 ]]; touch "$work/forwarder" ;;
     *Remove-ADUser*' -Remove') [[ $scenario != cleanup ]]; rm -f "$work/account" ;;
     *Remove-ADUser*)
         touch "$work/account"
         if [[ $scenario == secret ]]; then echo "{\"account\":\"labpromoter\",\"secret\":\"x' ; calc\"}"
         else echo '{"account":"labpromoter","secret":"UGFzc3dvcmQ="}'; fi ;;
+    *'repadmin.exe /kcc'*) [[ $scenario != replication && $2 == dc ]] ;;
     *'did not become ready'*) if [[ $scenario == waiting ]]; then echo 192.0.2.9; else printf '10.0.0.6\r\n'; fi ;;
     *'-ServerAddresses $Servers.IPAddressToString'*)
         [[ $scenario != dns && $4 == *"-Servers '10.0.0."[56]"','"* ]]
@@ -304,9 +309,6 @@ case $4 in
 esac
 SH
 grep -Fq "Remove-ADUser" "$source/domain/New-LabPromoter.ps1"
-# Like the first controller, the second one needs a forwarder before its first start.
-awk '/Install-ADDSDomainController @options/ {promoted=1} promoted && /^Set-DnsServerForwarder -IPAddress 169\.254\.169\.253/ {ok=1} END {exit !ok}' \
-    "$source/domain/Add-LabController.ps1"
 for case in 'ok 0 8' 'noise 0 8' 'again 0 6' 'forest 1 2' 'reboot_dc 1 3' 'name 1 4' 'address 1 5' 'blob 1 5' 'silent 1 5' \
     'join 1 6' 'reboot_member 1 7' 'trust 1 8'; do
     read -r scenario expected calls <<<"$case"
@@ -323,12 +325,12 @@ second() {
     export scenario=$1
     bash infra/domain.sh 2 > "$work/out" 2> "$work/err" || return $?
 }
-for case in second_ok nohost forest reboot_dc2 secret promote forwarder restart cleanup waiting dns; do
-    rm -f "$work"/{account,promoted,controller,dns}
+for case in second_ok nohost forest reboot_dc2 secret promote forwarder restart cleanup waiting dns replication; do
+    rm -f "$work"/{account,promoted,forwarder,controller,dns}
     actual=0
     second "$case" || actual=$?
     [[ $actual == "$([[ $case == second_ok ]] && echo 0 || echo 1)" ]]
-    [[ $case == cleanup || ! -e $work/account ]]
+    if [[ $case == cleanup ]]; then grep -q '昇格用のアカウントが残っています' "$work/err"; else [[ ! -e $work/account ]]; fi
     if [[ $case == nohost ]]; then [[ $(tail -n 1 "$work/calls") == 'run dc2' ]]; fi
     if grep -qE 'c2VjcmV0|UGFzc3dvcmQ=' "$work/out" "$work/err"; then echo 'NG domain 2 (secret printed)' >&2; exit 1; fi
     : > "$work/calls"

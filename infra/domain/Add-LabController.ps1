@@ -25,7 +25,4 @@ $result = Install-ADDSDomainController @options
 if ($result.Status -ne 'Success') { throw "The server was not promoted: $($result.Message)" }
 # Until the restart, Windows still calls this server a member. The file tells domain.sh not to join it again.
 [void](New-Item -ItemType File C:\lab-promoted -Force)
-
-# The security groups block the root servers, as on the first domain controller.
-Set-DnsServerForwarder -IPAddress 169.254.169.253
 "$env:COMPUTERNAME becomes a domain controller of $domain at the next start"

@@ -84,13 +84,16 @@ if ((current < 4)); then
         secret=$(value "$reply" secret '^[A-Za-z0-9+/=]{8,}$') || fail '昇格用の情報が不正です。'
         remote dc2 Add-LabController.ps1 "-Account '$account' -Secret '$secret'"
     fi
+    # As on the first domain controller, without a forwarder this server would stay out of reach.
+    bash "$infra/session.sh" run dc2 -- 'Set-DnsServerForwarder -IPAddress 169.254.169.253'
     bash "$infra/session.sh" reboot dc2
 fi
-trap - EXIT
 remote dc New-LabPromoter.ps1 -Remove
+trap - EXIT
 second=$(remote dc2 Wait-LabController.ps1 | tr -d '\r\n')
 [[ $second =~ $private ]] || fail '2 台目の番地が不正です。'
 # Each domain controller asks the other one first, so that it finds the domain while its own service starts.
 remote dc Set-LabDns.ps1 "-Servers '$second','127.0.0.1'"
 remote dc2 Set-LabDns.ps1 "-Servers '$address','127.0.0.1'"
 remote member Set-LabDns.ps1 "-Servers '$address','$second'"
+remote dc Wait-LabReplication.ps1

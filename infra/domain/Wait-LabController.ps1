@@ -3,8 +3,6 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $WarningPreference = 'SilentlyContinue'
 $env:ADPS_LoadDefaultDrive = 0
-# The promotion sets this too, unless it was interrupted.
-Set-DnsServerForwarder -IPAddress 169.254.169.253
 $deadline = [DateTime]::UtcNow.AddMinutes(10)
 while ($true) {
     try {
