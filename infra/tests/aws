@@ -14,6 +14,11 @@ printf '%s\n' "$*" >> "$work/aws.log"
 case "$1 $2" in
     'ec2 describe-instances')
         [[ $4 == Name=tag:Project,Values=winpolicy-lab && $5 == *stopped* ]]
+        if [[ -f $work/active && $scenario == domain_second ]]; then
+            jq -nc --arg launch "${MOCK_LAUNCH:?}" '{Reservations:[{Instances:["i-aaaaaaaa","i-bbbbbbbb","i-cccccccc" |
+                {InstanceId:.,State:{Name:"running"},LaunchTime:$launch}]}]}'
+            exit 0
+        fi
         if [[ -f $work/active && $scenario == domain* ]]; then
             printf '{"Reservations":[{"Instances":[{"InstanceId":"i-aaaaaaaa","State":{"Name":"running"},"LaunchTime":"%s"}]},{"Instances":[{"InstanceId":"i-bbbbbbbb","State":{"Name":"running"},"LaunchTime":"%s"}]}]}\n' "${MOCK_LAUNCH:?}" "$MOCK_LAUNCH"
             exit 0
@@ -55,7 +60,8 @@ case "$1 $2" in
             echo '{"NetworkInterfaces":[]}'
         fi ;;
     'ssm describe-instance-information')
-        [[ $4 == 'Key=InstanceIds,Values=i-aaaaaaaa' || ( $scenario == domain* && $4 == 'Key=InstanceIds,Values=i-bbbbbbbb' ) ]]
+        [[ $4 == 'Key=InstanceIds,Values=i-aaaaaaaa' || ( $scenario == domain* && $4 == 'Key=InstanceIds,Values=i-bbbbbbbb' ) ||
+            ( $scenario == domain_second && $4 == 'Key=InstanceIds,Values=i-cccccccc' ) ]]
         if [[ $scenario == domain_offline && $4 == *i-bbbbbbbb ]]; then echo '{"InstanceInformationList":[]}'; exit 0; fi
         if [[ $scenario == ping_failure ]]; then echo AccessDenied >&2; exit 1; fi
         if [[ $scenario == offline || ( $scenario == launch && ! -f $work/ping ) ]]; then
@@ -74,7 +80,8 @@ case "$1 $2" in
             jq -r '.Parameters.commands[0]' "$request" >> "$work/remote"
         fi
         jq -e --arg scenario "$scenario" '(.InstanceIds==["i-aaaaaaaa"] or
-            (.InstanceIds==["i-bbbbbbbb"] and ($scenario | startswith("domain")))) and
+            (.InstanceIds==["i-bbbbbbbb"] and ($scenario | startswith("domain"))) or
+            (.InstanceIds==["i-cccccccc"] and $scenario=="domain_second")) and
             .DocumentName=="AWS-RunPowerShellScript"' "$work/request" >/dev/null
         jq -r '.InstanceIds[0]' "$work/request" >> "$work/targets"
         echo '{"Command":{"CommandId":"cmd-test"}}' ;;
@@ -82,7 +89,7 @@ case "$1 $2" in
         [[ $3 == --command-id && $4 == cmd-test && $5 == --instance-id ]]
         [[ $6 == "$(jq -r '.InstanceIds[0]' "$work/request")" ]]
         case "$scenario" in
-            launch|boundary|expired|too_late|malformed|missing|cleanup_failure|domain|domain_offline)
+            launch|boundary|expired|too_late|malformed|missing|cleanup_failure|domain|domain_offline|domain_second)
                 jq -e '.Parameters.commands[0] | contains("WinPolicyLabShutdown") and contains("StartBoundary")' "$work/request" >/dev/null
                 if [[ $scenario == missing || $scenario == cleanup_failure ||
                       ( $scenario == launch && ! -f $work/first ) ]]; then

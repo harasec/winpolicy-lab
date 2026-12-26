@@ -2,7 +2,7 @@ locals {
   name = "winpolicy-lab"
   tags = { Project = local.name }
 
-  hosts = !var.session_active ? [] : var.domain ? ["dc", "member"] : ["server"]
+  hosts = !var.session_active ? [] : var.domain ? slice(["dc", "member", "dc2"], 0, var.controllers + 1) : ["server"]
 }
 
 resource "aws_vpc" "lab" {

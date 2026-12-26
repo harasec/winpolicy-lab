@@ -9,6 +9,17 @@ variable "domain" {
   default     = false
 }
 
+variable "controllers" {
+  description = "Number of domain controllers in a domain session."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = contains([1, 2], var.controllers)
+    error_message = "Choose 1 or 2 domain controllers."
+  }
+}
+
 variable "ami_id" {
   type    = string
   default = null
