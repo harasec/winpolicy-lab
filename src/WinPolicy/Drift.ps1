@@ -107,7 +107,7 @@ function Get-DriftSummary {
             "Changed since the last run: $(Format-DriftList @($Rows | Where-Object Change -eq Changed | ForEach-Object { $_.Id }))"
             "Non-compliant: $(Format-DriftList @($Rows | Where-Object Status -eq NonCompliant | ForEach-Object { $_.Id }))"
         }
-        $Note
+        if ($Note) { $Note }
         "State file: $Path"
     )
     $lines -join "`r`n"

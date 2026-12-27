@@ -190,6 +190,8 @@ Register-ScheduledTask -TaskName 'WinPolicy drift' -User SYSTEM -RunLevel Highes
     -Trigger (New-ScheduledTaskTrigger -Daily -At 6:00) -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable)
 ~~~
 
+GPO で配った値を手で変えられたときは、`gpupdate /force` で戻ります。`/force` を付けない `gpupdate` では戻りませんでした（2026-12-27、日本語版のドメインで確認）。戻した次の回にも、値が変わったことを知らせる 101 が 1 度出ます。
+
 CSV にはサーバーの設定の弱い箇所が載ります。渡す相手と置き場所に注意してください。
 
 ## GPO のバックアップの書き出し

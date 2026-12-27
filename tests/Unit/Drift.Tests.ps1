@@ -188,6 +188,7 @@ InModuleScope WinPolicy {
             $null = Find-Drift -EventLog
             ($script:events | ForEach-Object { "$($_.Id) $($_.Type)" }) -join ',' | Should -Be '100 Information,101 Warning,101 Warning'
             $script:events[0].Message | Should -Match 'Checked 4'
+            $script:events[0].Message | Should -Not -Match '\r\n\r\n'
             $script:events[1].Message | Should -Match 'Changed since the last run: 1 \(title\)'
             $script:events[1].Message | Should -Match 'Non-compliant: 1 \(title\)'
             $script:events[2].Message | Should -Match 'Changed since the last run: 2 \(title, number\)'
