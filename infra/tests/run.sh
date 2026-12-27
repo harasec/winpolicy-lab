@@ -22,7 +22,9 @@ grep -Eq 'vpc_security_group_ids += concat\(\[aws_security_group.lab.id\], var.d
 awk '/Install-ADDSForest @options/ {forest=1} forest && /^Set-DnsServerForwarder -IPAddress 169\.254\.169\.253/ {ok=1} END {exit !ok}' \
     ../domain/New-LabForest.ps1
 # Only an agent that sleeps may be restarted: a restart cuts off the command that domain.sh runs.
-awk '/hibernate\.log/ {found=1} found && /LastWriteTime -gt .*LastBootUpTime/ {asleep=1}
+# It must also find names by then, or it goes to sleep again.
+awk '/if \(Resolve-DnsName .*ssm\.ap-northeast-1\.amazonaws\.com/ {names=1}
+     names && /hibernate\.log/ {found=1} found && /LastWriteTime -gt .*LastBootUpTime/ {asleep=1}
      asleep && /Restart-Service AmazonSSMAgent/ {restart=1} /-AtStartup/ {start=1}
      END {exit !(restart && start)}' ../domain/Register-LabAgentTask.ps1
 grep -Fq "'/machineou',\$unit,'/reuse'" ../domain/New-LabMember.ps1
