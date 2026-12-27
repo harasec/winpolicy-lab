@@ -115,6 +115,14 @@ InModuleScope WinPolicy {
             "$($script:events[1].Id) $($script:events[1].Type)" | Should -Be '100 Information'
         }
 
+        It 'compares an item with the id keys' {
+            (Get-Content $def -Raw -Encoding UTF8).Replace('"title"','"keys"') | Set-Content $def -Encoding UTF8
+            $actual.keys = 'a'
+            $null = Find-Drift
+            $null = Find-Drift -EventLog
+            $script:events.Id | Should -Be 100
+        }
+
         It 'does not count or save an exception, and says once that it is gone' {
             $actual.number = 9
             $null = Find-Drift
@@ -220,11 +228,12 @@ InModuleScope WinPolicy {
         }
 
         It 'does not repeat the text of a broken file: <Name>' -ForEach @(
-            @{Name='definition'; Options=@{}}
-            @{Name='exceptions'; Options=@{ExceptionPath='broken'}}
+            @{Name='definition'; Options=@{}; Text='[{"id":"title" "value":"secret"}]'}
+            @{Name='definition with a bare word'; Options=@{}; Text='[{"id":"title","value":secret}]'}
+            @{Name='exceptions'; Options=@{ExceptionPath='broken'}; Text='[{"id":"title" "reason":"secret"}]'}
         ) {
             $broken = "$dir/broken.json"
-            '[{"id":"title" "reason":"secret text"}]' | Set-Content $broken -Encoding UTF8
+            $Text | Set-Content $broken -Encoding UTF8
             if ($Options.Count) { $Options = @{ExceptionPath=$broken}; $source = $def } else { $source = $broken }
             { Find-PolicyDrift $source $folder -EventLog -WarningAction SilentlyContinue @Options } | Should -Throw 'Invalid JSON in *broken.json*'
             $script:events.Id | Should -Be 102

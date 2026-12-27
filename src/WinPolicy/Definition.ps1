@@ -202,8 +202,9 @@ function ConvertFrom-JsonList {
     param([string]$Json, [string]$Path)
     try { ConvertFrom-Json -InputObject ('{"items":' + $Json + '}') -ErrorAction Stop }
     catch {
-        # Windows PowerShell ends this message with the whole text, which can hold values and reasons.
-        throw "Invalid JSON in ${Path}: $($_.Exception.Message -replace '(?s)(\(\d+\)): .*','$1')"
+        # Windows PowerShell puts the text of the file in this message, which can hold values and reasons.
+        $place = [regex]::Match($_.Exception.Message,'\(\d+\)|line \d+, position \d+').Value
+        throw "Invalid JSON in $Path $place".TrimEnd()
     }
 }
 

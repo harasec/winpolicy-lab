@@ -93,7 +93,8 @@ function Get-DriftNote {
     param($Records, $Before)
     if (!$Before.Count) { return 'Not compared: no earlier state of this computer in the folder.' }
     $new = @($Records | Where-Object { !$Before.ContainsKey($_.Id) } | ForEach-Object { $_.Id })
-    $gone = @($Before.Keys | Where-Object { $_ -notin $Records.Id } | Sort-Object)
+    # An item with the id "keys" would hide the property.
+    $gone = @($Before.get_Keys() | Where-Object { $_ -notin $Records.Id } | Sort-Object)
     if ($new.Count -or $gone.Count) { "Not compared: new $(Format-DriftList $new), gone $(Format-DriftList $gone)." }
 }
 

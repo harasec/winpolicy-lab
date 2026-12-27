@@ -38,10 +38,12 @@ Describe 'Policy drift' -Skip:$skip {
 
     It 'does not repeat the text of a broken definition' {
         $broken = Join-Path $TestDrive 'broken.json'
-        '[{"id":"title" "value":"secret text"}]' | Set-Content $broken -Encoding UTF8
-        $message = try { Find-PolicyDrift $broken $TestDrive; '' } catch { $_.Exception.Message }
-        $message | Should -Match 'Invalid JSON in .*broken\.json'
-        $message | Should -Not -Match 'secret'
+        foreach ($text in '[{"id":"title" "value":"secret"}]','[{"id":"title","value":secret}]') {
+            $text | Set-Content $broken -Encoding UTF8
+            $message = try { Find-PolicyDrift $broken $TestDrive; '' } catch { $_.Exception.Message }
+            $message | Should -Match 'Invalid JSON in .*broken\.json'
+            $message | Should -Not -Match 'secret'
+        }
     }
 
     It 'runs as a task of SYSTEM, and leaves a result code and an event' {
