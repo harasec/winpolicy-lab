@@ -14,8 +14,8 @@ function Format-DriftValue {
 function Get-DriftRecord {
     param($Selection)
     $texts = @{}
-    foreach ($item in $Selection.Visible) { $texts[$item.id] = $item.description }
-    foreach ($result in Get-SelectionResult $Selection -Effective) {
+    foreach ($item in $Selection.Items) { $texts[$item.id] = $item.description }
+    foreach ($result in Get-PolicyResult $Selection.Items -Effective) {
         $actual = $result.Actual
         if ($result.Type -eq 'right' -and $actual -is [array]) {
             # Windows may list the same accounts in another order.
@@ -45,7 +45,7 @@ function Read-DriftState {
     param($Path)
     $state = @{}
     foreach ($row in Import-Csv -LiteralPath $Path -Encoding UTF8) {
-        # Not the first run: a broken file must not hide a change.
+        # A broken file must not count as a first run.
         if (!$row.Id -or !$row.Status -or $null -eq $row.Actual -or $state.ContainsKey($row.Id)) { throw "Broken state file: $Path" }
         $state[$row.Id] = $row
     }
@@ -89,11 +89,19 @@ function Format-DriftList {
     "$($Id.Count) ($names)"
 }
 
+function Get-DriftNote {
+    param($Records, $Before)
+    if (!$Before.Count) { return 'Not compared: no earlier state of this computer in the folder.' }
+    $new = @($Records | Where-Object { !$Before.ContainsKey($_.Id) } | ForEach-Object { $_.Id })
+    $gone = @($Before.Keys | Where-Object { $_ -notin $Records.Id } | Sort-Object)
+    if ($new.Count -or $gone.Count) { "Not compared: new $(Format-DriftList $new), gone $(Format-DriftList $gone)." }
+}
+
 function Get-DriftSummary {
-    param($Path, $Records, $Rows, $Note)
+    param($Path, $Records, $Rows, $Note, $Exceptions)
     $lines = @(
-        if ($Rows.Count) { 'Policy drift found.' } else { 'No policy drift.' }
-        "Checked $($Records.Count) settings."
+        if ($Rows.Count) { 'Policy drift found.' } elseif (!$Note) { 'No policy drift.' }
+        "Checked $($Records.Count) settings.$(if ($Exceptions) { " Exceptions, not checked: $Exceptions." })"
         if ($Rows.Count) {
             "Changed since the last run: $(Format-DriftList @($Rows | Where-Object Change -eq Changed | ForEach-Object { $_.Id }))"
             "Non-compliant: $(Format-DriftList @($Rows | Where-Object Status -eq NonCompliant | ForEach-Object { $_.Id }))"

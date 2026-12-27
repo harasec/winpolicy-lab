@@ -45,7 +45,9 @@ function Find-PolicyDrift {
     [CmdletBinding(SupportsShouldProcess)]
     param($DefinitionPath,$Path,$Profile,$Include,$Exclude,$ExceptionPath,[switch]$EventLog)
     if ($DefinitionPath -eq 'error') { throw 'drift error' }
-    if ($DefinitionPath -ne 'match') { [pscustomobject]@{Change='Changed'; Options=$PSBoundParameters} }
+    if ($DefinitionPath -eq 'match') { Write-Warning 'Skipping user policies'; return }
+    if ($DefinitionPath -eq 'first') { Write-Warning 'Not compared: no earlier state'; return }
+    [pscustomobject]@{Change='Changed'; Options=$PSBoundParameters}
 }
 function Export-GpoBackup {
     [CmdletBinding(SupportsShouldProcess)]
@@ -125,8 +127,10 @@ function Export-GpoBackup {
         }
     }
     It 'returns 0 without drift, 2 with drift and 1 on failure, and requires a folder' {
-        & $entry -Action Drift -DefinitionPath match -DriftPath state | Should -BeNullOrEmpty
+        & $entry -Action Drift -DefinitionPath match -DriftPath state 3>$null | Should -BeNullOrEmpty
         $LASTEXITCODE | Should -Be 0
+        & $entry -Action Drift -DefinitionPath first -DriftPath state 3>$null | Should -BeNullOrEmpty
+        $LASTEXITCODE | Should -Be 2
         $row = & $entry -Action Drift -DefinitionPath drift -DriftPath state -Profile 'A,B' -Exclude '19' -EventLog -WhatIf
         $LASTEXITCODE | Should -Be 2
         "$($row.Options.Path)/$($row.Options.Profile -join '+')/$($row.Options.Exclude)" | Should -BeExactly 'state/A+B/19'

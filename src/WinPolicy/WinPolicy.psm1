@@ -13,20 +13,6 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Report.ps1"
 . "$PSScriptRoot/Drift.ps1"
 
-function Get-SelectionResult {
-    param($Selection, [switch]$Effective)
-    if (!$Selection.Reasons.Count) { return Get-PolicyResult $Selection.Items -Effective:$Effective }
-    $results = @{}
-    if ($Selection.Items.Count) {
-        foreach ($row in Get-PolicyResult $Selection.Items -Effective:$Effective) { $results[$row.Id] = $row }
-    }
-    foreach ($item in $Selection.Visible) {
-        if ($Selection.Reasons.ContainsKey($item.id)) {
-            Format-PolicyResult -Item $item -Reason $Selection.Reasons[$item.id]
-        } else { $results[$item.id] }
-    }
-}
-
 function Test-LocalPolicy {
     [CmdletBinding()]
     param(
@@ -39,7 +25,16 @@ function Test-LocalPolicy {
     )
     Confirm-Environment
     $selection = Get-SelectedPolicy $DefinitionPath $PSBoundParameters -ReportExceptions -KeepUser:$Effective
-    Get-SelectionResult $selection -Effective:$Effective
+    if (!$selection.Reasons.Count) { return Get-PolicyResult $selection.Items -Effective:$Effective }
+    $results = @{}
+    if ($selection.Items.Count) {
+        foreach ($row in Get-PolicyResult $selection.Items -Effective:$Effective) { $results[$row.Id] = $row }
+    }
+    foreach ($item in $selection.Visible) {
+        if ($selection.Reasons.ContainsKey($item.id)) {
+            Format-PolicyResult -Item $item -Reason $selection.Reasons[$item.id]
+        } else { $results[$item.id] }
+    }
 }
 
 function Backup-LocalPolicy {
@@ -238,7 +233,7 @@ function Find-PolicyDrift {
         foreach ($key in 'Profile','Include','Exclude','ExceptionPath') {
             if ($PSBoundParameters.ContainsKey($key)) { $options[$key] = $PSBoundParameters[$key] }
         }
-        $selection = Get-SelectedPolicy $DefinitionPath $options -ReportExceptions
+        $selection = Get-SelectedPolicy $DefinitionPath $options
         $last = Get-DriftFile $folder
         $before = if ($last) { Read-DriftState $last.FullName } else { @{} }
         $name = Get-DriftFileName
@@ -246,21 +241,16 @@ function Find-PolicyDrift {
         $file = Join-Path $folder $name
         $records = @(Get-DriftRecord $selection)
         $rows = @(Compare-DriftRecord $records $before)
-        $note = $null
-        if ($last) {
-            $added = @($records | Where-Object { !$before.ContainsKey($_.Id) }).Count
-            $missing = @($before.Keys | Where-Object { $_ -notin $records.Id }).Count
-            if ($added -or $missing) {
-                $note = "The selection differs from the last run: added $added, missing $missing."
-                Write-Warning $note
-            }
-        }
+        # The entry point looks for the start of this warning.
+        $note = Get-DriftNote $records $before
+        if ($note) { Write-Warning $note }
         if ($PSCmdlet.ShouldProcess($file, 'Save policy state')) {
             $ConfirmPreference = 'None'
             # The state comes last: if the event fails, the next run finds the same change again.
             if ($EventLog) {
-                $result = if ($rows.Count) { @{Id=101; Type='Warning'} } else { @{Id=100; Type='Information'} }
-                Write-DriftEvent @result -Message (Get-DriftSummary $file $records $rows $note)
+                $result = if ($rows.Count -or $note) { @{Id=101; Type='Warning'} } else { @{Id=100; Type='Information'} }
+                $exceptions = $selection.Visible.Count - $selection.Items.Count
+                Write-DriftEvent @result -Message (Get-DriftSummary $file $records $rows $note $exceptions)
             }
             Write-DriftState $file $records
         }
@@ -268,7 +258,10 @@ function Find-PolicyDrift {
     } catch {
         $failure = $_
         if ($EventLog -and !$WhatIfPreference) {
-            try { Write-DriftEvent -Id 102 -Type Error -Message "The policy drift check failed: $($failure.Exception.Message)" }
+            $message = "The policy drift check failed: $($failure.Exception.Message)"
+            # A longer event than 32,766 characters would be refused, and nothing would tell about the failure.
+            if ($message.Length -gt 2000) { $message = $message.Substring(0,2000) + '...' }
+            try { Write-DriftEvent -Id 102 -Type Error -Message $message }
             catch { Write-Warning "Could not write an event: $($_.Exception.Message)" }
         }
         throw $failure

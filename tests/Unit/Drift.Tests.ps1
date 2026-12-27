@@ -18,7 +18,7 @@ InModuleScope WinPolicy {
             $actual = @{title='a'; number=3; list=@('x','y'); right=@()}
             $script:events = [Collections.Generic.List[object]]::new()
             Mock Confirm-Environment {}
-            Mock Write-DriftEvent { $script:events.Add([pscustomobject]@{Id=$Id; Message=$Message}) }
+            Mock Write-DriftEvent { $script:events.Add([pscustomobject]@{Id=$Id; Type="$Type"; Message=$Message}) }
             Mock Get-PolicyResult {
                 foreach ($item in $Items) {
                     $valid = switch ($item.id) {
@@ -34,7 +34,7 @@ InModuleScope WinPolicy {
         }
 
         It 'saves the state and returns nothing while every setting is in order' {
-            (Find-Drift).Count | Should -Be 0
+            @(Find-Drift).Count | Should -Be 0
             $files = @(Get-State)
             $files.Count | Should -Be 1
             [IO.Path]::GetFileName($files[0]) | Should -Match "\Apolicy-$([regex]::Escape([Environment]::MachineName))-\d{8}T\d{9}Z\.csv\z"
@@ -45,14 +45,14 @@ InModuleScope WinPolicy {
             $rows[0].Ref | Should -BeExactly '1.10'
             $rows[0].Description | Should -BeExactly '日本語'
             Should -Invoke Get-PolicyResult -ParameterFilter { $Effective -and 'person' -notin $Items.id }
-            (Find-Drift).Count | Should -Be 0
-            (Get-State).Count | Should -Be 2
+            @(Find-Drift).Count | Should -Be 0
+            @(Get-State).Count | Should -Be 2
         }
 
         It 'reports what failed at the first run and keeps reporting it' {
             $actual.number = 9
             foreach ($run in 1,2) {
-                $rows = Find-Drift
+                $rows = @(Find-Drift)
                 $rows.Count | Should -Be 1
                 $rows[0].Id | Should -BeExactly 'number'
                 $rows[0].Change | Should -BeExactly 'NonCompliant'
@@ -64,11 +64,11 @@ InModuleScope WinPolicy {
         It 'reports a changed value once when it is still acceptable' {
             $null = Find-Drift
             $actual.number = 5
-            $rows = Find-Drift
+            $rows = @(Find-Drift)
             $rows.Count | Should -Be 1
             $rows[0].Change | Should -BeExactly 'Changed'
             "$($rows[0].PreviousStatus) $($rows[0].Previous) $($rows[0].Status) $($rows[0].Actual)" | Should -BeExactly 'Compliant 3 Compliant 5'
-            (Find-Drift).Count | Should -Be 0
+            @(Find-Drift).Count | Should -Be 0
         }
 
         It 'tells <Name> apart' -ForEach @(
@@ -96,11 +96,35 @@ InModuleScope WinPolicy {
             (Find-Drift).Change | Should -BeExactly 'NonCompliant'
         }
 
-        It 'warns when the selection differs, and does not call the new items changed' {
+        It 'says when there is nothing to compare with' {
+            $null = Find-PolicyDrift $def $folder -EventLog -WarningVariable warnings -WarningAction SilentlyContinue
+            "$warnings" | Should -Match 'Not compared: no earlier state'
+            "$($script:events[0].Id) $($script:events[0].Type)" | Should -Be '101 Warning'
+            $script:events[0].Message | Should -Match 'Not compared: no earlier state'
+            $script:events[0].Message | Should -Not -Match 'No policy drift'
+        }
+
+        It 'says which settings it could not compare, and does not call the new ones changed' {
             $null = Find-Drift -Exclude 'number','list'
-            $rows = @(Find-PolicyDrift $def $folder -Exclude 'title' -WarningVariable warnings -WarningAction SilentlyContinue)
+            $rows = @(Find-PolicyDrift $def $folder -Exclude 'title' -EventLog -WarningVariable warnings -WarningAction SilentlyContinue)
             $rows.Count | Should -Be 0
-            "$warnings" | Should -Match 'added 2, missing 1'
+            "$warnings" | Should -Match 'Not compared: new 2 \(number, list\), gone 1 \(title\)'
+            "$($script:events[0].Id) $($script:events[0].Type)" | Should -Be '101 Warning'
+            $script:events[0].Message | Should -Match 'new 2 \(number, list\), gone 1 \(title\)'
+            $null = Find-Drift -Exclude 'title' -EventLog
+            "$($script:events[1].Id) $($script:events[1].Type)" | Should -Be '100 Information'
+        }
+
+        It 'does not count or save an exception, and says once that it is gone' {
+            $actual.number = 9
+            $null = Find-Drift
+            '[{"id":"number","reason":"accepted"}]' | Set-Content "$dir/exceptions.json" -Encoding UTF8
+            foreach ($run in 1,2) { @(Find-Drift -ExceptionPath "$dir/exceptions.json" -EventLog).Count | Should -Be 0 }
+            $script:events.Id -join ',' | Should -Be '101,100'
+            $script:events[0].Message | Should -Match 'gone 1 \(number\)'
+            $script:events[1].Message | Should -Match 'Checked 3 settings\. Exceptions, not checked: 1\.'
+            @(Import-Csv @(Get-State)[-1] -Encoding UTF8).Id | Should -Not -Contain 'number'
+            { Find-Drift -Include 'number' -ExceptionPath "$dir/exceptions.json" } | Should -Throw '*No applicable*'
         }
 
         It 'reads only the latest state of this computer' {
@@ -109,7 +133,7 @@ InModuleScope WinPolicy {
             Set-Content (Join-Path $folder 'policy-OTHER-99990101T000000000Z.csv') 'x'
             Set-Content (Join-Path $folder 'notes.csv') 'x'
             Set-Content "$file.bak" 'x'
-            (Find-Drift).Count | Should -Be 0
+            @(Find-Drift).Count | Should -Be 0
         }
 
         It 'stops at a broken state: <Name>' -ForEach @(
@@ -121,7 +145,7 @@ InModuleScope WinPolicy {
             $null = Find-Drift
             [IO.File]::WriteAllText(@(Get-State)[0],$Text)
             { Find-Drift } | Should -Throw '*state*'
-            (Get-State).Count | Should -Be 1
+            @(Get-State).Count | Should -Be 1
         }
 
         It 'stops when the clock is behind the latest state' {
@@ -129,7 +153,7 @@ InModuleScope WinPolicy {
             $file = @(Get-State)[0]
             [IO.File]::Move($file,($file -replace '\d{8}T','99981231T'))
             { Find-Drift } | Should -Throw '*clock*'
-            (Get-State).Count | Should -Be 1
+            @(Get-State).Count | Should -Be 1
         }
 
         It 'needs a folder that exists' {
@@ -140,8 +164,8 @@ InModuleScope WinPolicy {
 
         It 'writes nothing with WhatIf' {
             $actual.number = 9
-            (Find-Drift -WhatIf -EventLog).Count | Should -Be 1
-            (Get-State).Count | Should -Be 0
+            @(Find-Drift -WhatIf -EventLog).Count | Should -Be 1
+            @(Get-State).Count | Should -Be 0
             $script:events.Count | Should -Be 0
         }
 
@@ -154,7 +178,7 @@ InModuleScope WinPolicy {
             $actual.title = 'a'
             $actual.number = 9
             $null = Find-Drift -EventLog
-            $script:events.Id -join ',' | Should -Be '100,101,101'
+            ($script:events | ForEach-Object { "$($_.Id) $($_.Type)" }) -join ',' | Should -Be '100 Information,101 Warning,101 Warning'
             $script:events[0].Message | Should -Match 'Checked 4'
             $script:events[1].Message | Should -Match 'Changed since the last run: 1 \(title\)'
             $script:events[1].Message | Should -Match 'Non-compliant: 1 \(title\)'
@@ -171,16 +195,40 @@ InModuleScope WinPolicy {
         It 'writes an event about a failure and still fails' {
             Mock Get-PolicyResult { throw 'cannot read' }
             { Find-Drift -EventLog } | Should -Throw 'cannot read'
-            $script:events.Id -join ',' | Should -Be '102'
+            "$($script:events.Id) $($script:events.Type)" | Should -Be '102 Error'
             $script:events[0].Message | Should -Match 'cannot read'
             Mock Write-DriftEvent { throw 'no log' }
             { Find-Drift -EventLog } | Should -Throw 'cannot read'
         }
 
+        It 'cuts a long failure, because Windows refuses an event of more than 32,766 characters' {
+            Mock Get-PolicyResult { throw ('x' * 40000) }
+            { Find-Drift -EventLog } | Should -Throw
+            $script:events[0].Message.Length | Should -BeLessThan 2100
+        }
+
         It 'does not take a run as done when the event cannot be written' {
             Mock Write-DriftEvent { throw 'no log' }
             { Find-Drift -EventLog } | Should -Throw 'no log'
-            (Get-State).Count | Should -Be 0
+            @(Get-State).Count | Should -Be 0
+        }
+
+        It 'writes an event about a state that cannot be saved' {
+            Mock Write-DriftState { throw 'disk full' }
+            { Find-Drift -EventLog } | Should -Throw 'disk full'
+            $script:events.Id -join ',' | Should -Be '101,102'
+        }
+
+        It 'does not repeat the text of a broken file: <Name>' -ForEach @(
+            @{Name='definition'; Options=@{}}
+            @{Name='exceptions'; Options=@{ExceptionPath='broken'}}
+        ) {
+            $broken = "$dir/broken.json"
+            '[{"id":"title" "reason":"secret text"}]' | Set-Content $broken -Encoding UTF8
+            if ($Options.Count) { $Options = @{ExceptionPath=$broken}; $source = $def } else { $source = $broken }
+            { Find-PolicyDrift $source $folder -EventLog -WarningAction SilentlyContinue @Options } | Should -Throw 'Invalid JSON in *broken.json*'
+            $script:events.Id | Should -Be 102
+            $script:events[0].Message | Should -Not -Match 'secret'
         }
     }
 }

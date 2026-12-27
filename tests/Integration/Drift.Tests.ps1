@@ -36,20 +36,33 @@ Describe 'Policy drift' -Skip:$skip {
         $states[1] | Should -BeExactly $states[0]
     }
 
+    It 'does not repeat the text of a broken definition' {
+        $broken = Join-Path $TestDrive 'broken.json'
+        '[{"id":"title" "value":"secret text"}]' | Set-Content $broken -Encoding UTF8
+        $message = try { Find-PolicyDrift $broken $TestDrive; '' } catch { $_.Exception.Message }
+        $message | Should -Match 'Invalid JSON in .*broken\.json'
+        $message | Should -Not -Match 'secret'
+    }
+
     It 'runs as a task of SYSTEM, and leaves a result code and an event' {
-        $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$root\Invoke-WinPolicy.ps1`" -Action Drift -DriftPath `"$folder`" -EventLog"
+        $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$root\Invoke-WinPolicy.ps1`" -Action Drift -Include disable-autoplay -DriftPath `"$folder`" -EventLog"
         [void](Register-ScheduledTask -TaskName $task -User SYSTEM -RunLevel Highest -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument $arguments))
+        if (!(Test-Path -LiteralPath $key)) { [void](New-Item $key -Force) }
+        Set-ItemProperty -LiteralPath $key -Name $name -Value 255 -Type DWord
         Invoke-Drift | Should -Be 2
         $entry = Get-LastEvent
         $entry.Id | Should -Be 101
-        $entry.Message | Should -Match 'Changed since the last run: 0'
-        $entry.Message | Should -Match 'Non-compliant: \d+ \(.*password-length'
+        $entry.Message | Should -Match 'Not compared: no earlier state'
+        Invoke-Drift | Should -Be 0
+        $entry = Get-LastEvent
+        $entry.Id | Should -Be 100
+        $entry.Message | Should -Match 'Checked 1 settings'
 
-        if (!(Test-Path -LiteralPath $key)) { [void](New-Item $key -Force) }
         Set-ItemProperty -LiteralPath $key -Name $name -Value 145 -Type DWord
         Invoke-Drift | Should -Be 2
         (Get-LastEvent).Message | Should -Match 'Changed since the last run: 1 \(disable-autoplay\)'
-        (Get-ChildItem $folder).Count | Should -Be 2
+        (Get-LastEvent).Message | Should -Match 'Non-compliant: 1 \(disable-autoplay\)'
+        (Get-ChildItem $folder).Count | Should -Be 3
 
         Remove-Item $folder -Recurse
         Invoke-Drift | Should -Be 1

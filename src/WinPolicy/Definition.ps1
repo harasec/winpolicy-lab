@@ -198,11 +198,20 @@ function Assert-PolicyIntent {
     }
 }
 
+function ConvertFrom-JsonList {
+    param([string]$Json, [string]$Path)
+    try { ConvertFrom-Json -InputObject ('{"items":' + $Json + '}') -ErrorAction Stop }
+    catch {
+        # Windows PowerShell ends this message with the whole text, which can hold values and reasons.
+        throw "Invalid JSON in ${Path}: $($_.Exception.Message -replace '(?s)(\(\d+\)): .*','$1')"
+    }
+}
+
 function Read-ProfileDefinition {
     param([string]$Path, [string[]]$RequestedProfile, [switch]$Saved)
     $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
     if ($json -notmatch '^\s*\[') { throw 'Expected a JSON array of policies.' }
-    $container = ConvertFrom-Json -InputObject ('{"items":' + $json + '}') -ErrorAction Stop
+    $container = ConvertFrom-JsonList $json $Path
     $items = $container.items
     if (!$items.Count) { throw 'Empty policy definition.' }
     $ids = @{}

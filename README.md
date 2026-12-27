@@ -143,10 +143,12 @@ Report は、設定名・あるべき値・今の値・合否を 1 つの表に�
 Drift は、今の設定を CSV に保存し、前回の CSV と比べます。適用した後に設定が変わっていないかを、毎日調べるためのものです。サーバーの設定は変えません。
 
 ~~~powershell
-.\Invoke-WinPolicy.ps1 -Action Drift -DefinitionPath .\lab.json -DriftPath C:\WinPolicy\state
+.\Invoke-WinPolicy.ps1 -Action Drift -DefinitionPath .\lab.json -DriftPath C:\WinPolicy\state -WhatIf
 ~~~
 
-表示するのは、次の 2 種類です。1 件でもあれば終了コードは 2、無ければ何も表示せずに 0、エラーは 1 です。
+`-WhatIf` を付けると、比べた結果を表示するだけで、CSV を保存しません。**定期点検と同じフォルダーを手で調べるときは、必ず付けてください。** 付けないと、変化がその画面に 1 度出るだけで、次の定期点検には出ません。
+
+表示するのは、次の 2 種類です。
 
 | Change | 意味 |
 |---|---|
@@ -154,29 +156,34 @@ Drift は、今の設定を CSV に保存し、前回の CSV と比べます。�
 | NonCompliant | 前回から変わっていないが、不合格のまま。直すまで毎回出る |
 
 - 判定には実効値だけを使います（Test の `-Effective` と同じ）。GPO で配ったサーバーでも、ローカルで適用したサーバーでも使えます。
-- `-Profile`、`-Include`、`-Exclude`、`-ExceptionPath` は Test と同じです。受け入れた不合格は、理由を付けて例外ファイルに書くと出なくなります。
+- `-Profile`、`-Include`、`-Exclude`、`-ExceptionPath` は Test と同じです。受け入れた不合格は、理由を付けて例外ファイルに書くと出なくなります。例外にした項目は値を読まないので、変化も分かりません。
 - `scope` が `user` の項目は、そのときログオンしている人によって変わるので、対象外です。
-- `-DriftPath` のフォルダーは先に作っておきます。ファイルの名前は `policy-<サーバー名>-<UTC の日時>.csv` です。自動では消さないので、古いものは手で消してください。最新の 1 つは次の比較に使います。
-- 最新の CSV が壊れているとき、サーバーの時計がその CSV より前を指しているときは、エラーで止まります。初回として扱うと、変化を見落とすためです。
-- 選んだ項目が前回と違うと、その数を警告します。増えた項目は、不合格のときだけ表示します。
+- `-DriftPath` のフォルダーは先に作っておきます。ファイルの名前は `policy-<サーバー名>-<UTC の日時>.csv` です。自動では消さないので、古いものは手で消してください。最新の 1 つは次の比較に使うので、残します。
+- 比べられなかった項目があると、`Not compared` で始まる警告を出します。前回の CSV が無いとき（初回、フォルダーを空にしたとき、サーバーの名前を変えたとき）と、選んだ項目が前回と違うとき（定義、`-Profile`、例外ファイルなどを変えたとき）です。どちらも 1 度だけ出ます。
+- 最新の CSV が壊れているとき、サーバーの時計がその CSV より前を指しているときは、エラーで止まります。エラーに出た CSV だけを別の場所へ移すと、1 つ前の CSV と比べ直せます。
 
 `-EventLog` を付けると、結果を Application ログにも書きます。書くのは件数と項目の id（先頭の 20 件）、エラーの内容、CSV の場所で、設定の値は書きません。ソース `WinPolicy` が無ければ登録します。
 
-| イベント ID | レベル | 意味 |
-|---|---|---|
-| 100 | 情報 | ずれなし |
-| 101 | 警告 | 変わった項目か、不合格の項目がある |
-| 102 | エラー | 点検できなかった |
+| 終了コード | イベント ID | レベル | 意味 |
+|---|---|---|---|
+| 0 | 100 | 情報 | すべての項目を前回と比べ、ずれが無い |
+| 2 | 101 | 警告 | 変わった項目、不合格の項目、比べられなかった項目のどれかがある |
+| 1 | 102 | エラー | 点検できなかった |
 
 **ずれが無い日も 100 を書きます。** 1 日たっても 100、101、102 のどれも無ければ、点検そのものが動いていません。
 
-毎日 6 時に動かすタスクの登録例です。SYSTEM で動くので、パスワードは保存しません。管理者以外が書き換えられる場所に置くと、SYSTEM の権限を奪われます。置き場所は管理者と SYSTEM だけに絞ってください。
+毎日 6 時に動かすタスクの登録例です。SYSTEM で動くので、パスワードは保存しません。管理者以外が書き換えられる場所に置くと、SYSTEM の権限を奪われます。置き場所は管理者と SYSTEM だけに絞ってください。`C:\` の直下には一般の利用者もフォルダーを作れるので、`C:\WinPolicy` がもうあるときは使わず、誰が作ったかを確かめます。
 
 ~~~powershell
-# C:\WinPolicy を先に作って権限を絞り、その後でこのリポジトリと定義ファイルを C:\WinPolicy\lab へコピーする。
-New-Item -ItemType Directory C:\WinPolicy, C:\WinPolicy\state
-icacls C:\WinPolicy /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F'
+if (Test-Path C:\WinPolicy) { Write-Warning 'C:\WinPolicy がもうあります。ここで止めてください。' } else {
+    New-Item -ItemType Directory C:\WinPolicy, C:\WinPolicy\state
+    icacls C:\WinPolicy /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F'
+}
+~~~
 
+このリポジトリと定義ファイルを `C:\WinPolicy\lab` へコピーしてから、タスクを登録します。
+
+~~~powershell
 $arguments = '-NoProfile -ExecutionPolicy Bypass -File C:\WinPolicy\lab\Invoke-WinPolicy.ps1 -Action Drift -DefinitionPath C:\WinPolicy\lab\lab.json -DriftPath C:\WinPolicy\state -EventLog'
 Register-ScheduledTask -TaskName 'WinPolicy drift' -User SYSTEM -RunLevel Highest `
     -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument $arguments) `

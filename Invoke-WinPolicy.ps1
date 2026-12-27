@@ -67,9 +67,9 @@ try {
         if ($PSBoundParameters.ContainsKey('Confirm')) { $options.Confirm = $PSBoundParameters['Confirm'] }
         if ($Action -eq 'Drift') {
             if ([string]::IsNullOrWhiteSpace($DriftPath)) { throw 'Specify -DriftPath.' }
-            $rows = @(Find-PolicyDrift -DefinitionPath $DefinitionPath -Path $DriftPath -EventLog:$EventLog @selection @options)
+            $rows = @(Find-PolicyDrift -DefinitionPath $DefinitionPath -Path $DriftPath -EventLog:$EventLog -WarningVariable warnings @selection @options)
             $rows
-            if ($rows.Count) { exit 2 }
+            if ($rows.Count -or $warnings -match '^Not compared') { exit 2 }
         } elseif ($Action -eq 'Report') {
             if ([string]::IsNullOrWhiteSpace($ReportPath)) { throw 'Specify -ReportPath.' }
             foreach ($name in 'TemplatePath','CandidatePath') {
