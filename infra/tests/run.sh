@@ -21,6 +21,10 @@ grep -Eq 'vpc_security_group_ids += concat\(\[aws_security_group.lab.id\], var.d
 # Without a forwarder the controller never comes back from its first reboot.
 awk '/Install-ADDSForest @options/ {forest=1} forest && /^Set-DnsServerForwarder -IPAddress 169\.254\.169\.253/ {ok=1} END {exit !ok}' \
     ../domain/New-LabForest.ps1
+# Only an agent that sleeps may be restarted: a restart cuts off the command that domain.sh runs.
+awk '/hibernate\.log/ {found=1} found && /LastWriteTime -gt .*LastBootUpTime/ {asleep=1}
+     asleep && /Restart-Service AmazonSSMAgent/ {restart=1} /-AtStartup/ {start=1}
+     END {exit !(restart && start)}' ../domain/Register-LabAgentTask.ps1
 grep -Fq "'/machineou',\$unit,'/reuse'" ../domain/New-LabMember.ps1
 grep -Eq 'instance_initiated_shutdown_behavior *= "terminate"' ../terraform/main.tf
 awk '/^try *\{/ {inside=1}
@@ -267,6 +271,8 @@ set -euo pipefail
 printf '%s %s\n' "$1" "$2" >> "$work/calls"
 if [[ $1 == reboot ]]; then
     [[ $scenario != "reboot_$2" && ( $scenario != restart || ! -f $work/promoted ) ]]
+    # A new controller needs the task that wakes the agent before its first start.
+    if [[ $2 == dc || ( $2 == dc2 && -f $work/promoted ) ]]; then grep -qx "$2" "$work/agent"; fi
     if [[ $2 == dc2 && -f $work/promoted ]]; then
         # Like the first controller, the second one needs a forwarder before its first start.
         [[ -f $work/forwarder ]]
@@ -276,6 +282,7 @@ if [[ $1 == reboot ]]; then
 fi
 printf '%s' "$4" > "$work/last"
 case $4 in
+    *Register-ScheduledTask*) [[ $scenario != "agent_$2" ]]; echo "$2" >> "$work/agent" ;;
     *Install-ADDSForest*) [[ $scenario != forest ]] ;;
     *Install-ADDSDomainController*)
         [[ $scenario != promote && -f $work/account && $4 == *"-Account 'labpromoter' -Secret 'UGFzc3dvcmQ='" ]]
@@ -314,11 +321,12 @@ case $4 in
 esac
 SH
 grep -Fq "Remove-ADUser" "$source/domain/New-LabPromoter.ps1"
-for case in 'ok 0 8' 'noise 0 8' 'again 0 6' 'forest 1 2' 'reboot_dc 1 3' 'name 1 4' 'address 1 5' 'blob 1 5' 'silent 1 5' \
-    'join 1 6' 'reboot_member 1 7' 'trust 1 8'; do
+for case in 'ok 0 9' 'noise 0 9' 'again 0 6' 'agent_dc 1 2' 'forest 1 3' 'reboot_dc 1 4' 'name 1 5' 'address 1 6' 'blob 1 6' \
+    'silent 1 6' 'join 1 7' 'reboot_member 1 8' 'trust 1 9'; do
     read -r scenario expected calls <<<"$case"
     export scenario
     : > "$work/calls"
+    rm -f "$work/agent"
     actual=0
     bash infra/domain.sh > "$work/out" 2> "$work/err" || actual=$?
     [[ $actual == "$expected" && $(wc -l < "$work/calls") == "$calls" ]]
@@ -330,8 +338,8 @@ second() {
     export scenario=$1
     bash infra/domain.sh 2 > "$work/out" 2> "$work/err" || return $?
 }
-for case in second_ok nohost forest reboot_dc2 secret promote forwarder restart cleanup waiting dns replication sysvol; do
-    rm -f "$work"/{account,promoted,forwarder,controller,dns,sysvol}
+for case in second_ok nohost forest agent_dc2 reboot_dc2 secret promote forwarder restart cleanup waiting dns replication sysvol; do
+    rm -f "$work"/{account,promoted,forwarder,controller,dns,sysvol,agent}
     actual=0
     second "$case" || actual=$?
     [[ $actual == "$([[ $case == second_ok ]] && echo 0 || echo 1)" ]]
