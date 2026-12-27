@@ -54,6 +54,8 @@ address=''
 current=$(role dc)
 if ((current < 4)); then
     echo 'ドメインコントローラーを作ります。'
+    # First, because a run that stops between the new forest and the reboot cannot continue.
+    remote dc Register-LabAgentTask.ps1
     remote dc New-LabForest.ps1
     bash "$infra/session.sh" reboot dc
 fi
@@ -84,6 +86,7 @@ if ((current < 4)); then
         secret=$(value "$reply" secret '^[A-Za-z0-9+/=]{8,}$') || fail '昇格用の情報が不正です。'
         remote dc2 Add-LabController.ps1 "-Account '$account' -Secret '$secret'"
     fi
+    remote dc2 Register-LabAgentTask.ps1
     # As on the first domain controller, without a forwarder this server would stay out of reach.
     bash "$infra/session.sh" run dc2 -- 'Set-DnsServerForwarder -IPAddress 169.254.169.253'
     bash "$infra/session.sh" reboot dc2
