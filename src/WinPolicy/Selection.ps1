@@ -33,7 +33,7 @@ function Read-ExceptionMap {
     if (!$Path) { return $result }
     $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
     if ($json -notmatch '^\s*\[') { throw 'Expected a JSON array of exceptions.' }
-    $container = ConvertFrom-Json -InputObject ('{"items":' + $json + '}') -ErrorAction Stop
+    $container = ConvertFrom-JsonList $json $Path
     $seen = @{}
     foreach ($entry in $container.items) {
         if ($entry -isnot [pscustomobject] -or @($entry.PSObject.Properties.Name).Count -ne 2 -or

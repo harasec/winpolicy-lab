@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/GpoBackup.ps1"
 . "$PSScriptRoot/Template.ps1"
 . "$PSScriptRoot/Report.ps1"
+. "$PSScriptRoot/Drift.ps1"
 
 function Test-LocalPolicy {
     [CmdletBinding()]
@@ -212,4 +213,59 @@ function Export-PolicyReport {
     $summary
 }
 
-Export-ModuleMember -Function Test-LocalPolicy, Backup-LocalPolicy, Set-LocalPolicy, Restore-LocalPolicy, Export-GpoBackup, Export-PolicyReport
+function Find-PolicyDrift {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
+        [Parameter(Mandatory,Position=1)][string]$Path,
+        [ValidateNotNullOrEmpty()][object[]]$Profile,
+        [object[]]$Include,
+        [object[]]$Exclude,
+        [ValidateNotNullOrEmpty()][string]$ExceptionPath,
+        [switch]$EventLog
+    )
+    try {
+        Confirm-Environment
+        $provider = $drive = $null
+        $folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path,[ref]$provider,[ref]$drive)
+        if ($provider.Name -ne 'FileSystem' -or ![IO.Directory]::Exists($folder)) { throw "State folder not found: $Path" }
+        $options = @{}
+        foreach ($key in 'Profile','Include','Exclude','ExceptionPath') {
+            if ($PSBoundParameters.ContainsKey($key)) { $options[$key] = $PSBoundParameters[$key] }
+        }
+        $selection = Get-SelectedPolicy $DefinitionPath $options
+        $last = Get-DriftFile $folder
+        $before = if ($last) { Read-DriftState $last.FullName } else { @{} }
+        $name = Get-DriftFileName
+        if ($last -and [string]::CompareOrdinal($name,$last.Name) -le 0) { throw "The clock is behind the latest state file: $($last.FullName)" }
+        $file = Join-Path $folder $name
+        $records = @(Get-DriftRecord $selection)
+        $rows = @(Compare-DriftRecord $records $before)
+        # The entry point looks for the start of this warning.
+        $note = Get-DriftNote $records $before
+        if ($note) { Write-Warning $note }
+        if ($PSCmdlet.ShouldProcess($file, 'Save policy state')) {
+            $ConfirmPreference = 'None'
+            # The state comes last: if the event fails, the next run finds the same change again.
+            if ($EventLog) {
+                $result = if ($rows.Count -or $note) { @{Id=101; Type='Warning'} } else { @{Id=100; Type='Information'} }
+                $exceptions = $selection.Visible.Count - $selection.Items.Count
+                Write-DriftEvent @result -Message (Get-DriftSummary $file $records $rows $note $exceptions)
+            }
+            Write-DriftState $file $records
+        }
+        $rows
+    } catch {
+        $failure = $_
+        if ($EventLog -and !$WhatIfPreference) {
+            $message = "The policy drift check failed: $($failure.Exception.Message)"
+            # A longer event than 32,766 characters would be refused, and nothing would tell about the failure.
+            if ($message.Length -gt 2000) { $message = $message.Substring(0,2000) + '...' }
+            try { Write-DriftEvent -Id 102 -Type Error -Message $message }
+            catch { Write-Warning "Could not write an event: $($_.Exception.Message)" }
+        }
+        throw $failure
+    }
+}
+
+Export-ModuleMember -Function Test-LocalPolicy, Backup-LocalPolicy, Set-LocalPolicy, Restore-LocalPolicy, Export-GpoBackup, Export-PolicyReport, Find-PolicyDrift
