@@ -11,6 +11,21 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/GpoBackup.ps1"
 . "$PSScriptRoot/Template.ps1"
 . "$PSScriptRoot/Report.ps1"
+. "$PSScriptRoot/Drift.ps1"
+
+function Get-SelectionResult {
+    param($Selection, [switch]$Effective)
+    if (!$Selection.Reasons.Count) { return Get-PolicyResult $Selection.Items -Effective:$Effective }
+    $results = @{}
+    if ($Selection.Items.Count) {
+        foreach ($row in Get-PolicyResult $Selection.Items -Effective:$Effective) { $results[$row.Id] = $row }
+    }
+    foreach ($item in $Selection.Visible) {
+        if ($Selection.Reasons.ContainsKey($item.id)) {
+            Format-PolicyResult -Item $item -Reason $Selection.Reasons[$item.id]
+        } else { $results[$item.id] }
+    }
+}
 
 function Test-LocalPolicy {
     [CmdletBinding()]
@@ -24,16 +39,7 @@ function Test-LocalPolicy {
     )
     Confirm-Environment
     $selection = Get-SelectedPolicy $DefinitionPath $PSBoundParameters -ReportExceptions -KeepUser:$Effective
-    if (!$selection.Reasons.Count) { return Get-PolicyResult $selection.Items -Effective:$Effective }
-    $results = @{}
-    if ($selection.Items.Count) {
-        foreach ($row in Get-PolicyResult $selection.Items -Effective:$Effective) { $results[$row.Id] = $row }
-    }
-    foreach ($item in $selection.Visible) {
-        if ($selection.Reasons.ContainsKey($item.id)) {
-            Format-PolicyResult -Item $item -Reason $selection.Reasons[$item.id]
-        } else { $results[$item.id] }
-    }
+    Get-SelectionResult $selection -Effective:$Effective
 }
 
 function Backup-LocalPolicy {
@@ -212,4 +218,61 @@ function Export-PolicyReport {
     $summary
 }
 
-Export-ModuleMember -Function Test-LocalPolicy, Backup-LocalPolicy, Set-LocalPolicy, Restore-LocalPolicy, Export-GpoBackup, Export-PolicyReport
+function Find-PolicyDrift {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory,Position=0)][string]$DefinitionPath,
+        [Parameter(Mandatory,Position=1)][string]$Path,
+        [ValidateNotNullOrEmpty()][object[]]$Profile,
+        [object[]]$Include,
+        [object[]]$Exclude,
+        [ValidateNotNullOrEmpty()][string]$ExceptionPath,
+        [switch]$EventLog
+    )
+    try {
+        Confirm-Environment
+        $provider = $drive = $null
+        $folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path,[ref]$provider,[ref]$drive)
+        if ($provider.Name -ne 'FileSystem' -or ![IO.Directory]::Exists($folder)) { throw "State folder not found: $Path" }
+        $options = @{}
+        foreach ($key in 'Profile','Include','Exclude','ExceptionPath') {
+            if ($PSBoundParameters.ContainsKey($key)) { $options[$key] = $PSBoundParameters[$key] }
+        }
+        $selection = Get-SelectedPolicy $DefinitionPath $options -ReportExceptions
+        $last = Get-DriftFile $folder
+        $before = if ($last) { Read-DriftState $last.FullName } else { @{} }
+        $name = Get-DriftFileName
+        if ($last -and [string]::CompareOrdinal($name,$last.Name) -le 0) { throw "The clock is behind the latest state file: $($last.FullName)" }
+        $file = Join-Path $folder $name
+        $records = @(Get-DriftRecord $selection)
+        $rows = @(Compare-DriftRecord $records $before)
+        $note = $null
+        if ($last) {
+            $added = @($records | Where-Object { !$before.ContainsKey($_.Id) }).Count
+            $missing = @($before.Keys | Where-Object { $_ -notin $records.Id }).Count
+            if ($added -or $missing) {
+                $note = "The selection differs from the last run: added $added, missing $missing."
+                Write-Warning $note
+            }
+        }
+        if ($PSCmdlet.ShouldProcess($file, 'Save policy state')) {
+            $ConfirmPreference = 'None'
+            # The state comes last: if the event fails, the next run finds the same change again.
+            if ($EventLog) {
+                $result = if ($rows.Count) { @{Id=101; Type='Warning'} } else { @{Id=100; Type='Information'} }
+                Write-DriftEvent @result -Message (Get-DriftSummary $file $records $rows $note)
+            }
+            Write-DriftState $file $records
+        }
+        $rows
+    } catch {
+        $failure = $_
+        if ($EventLog -and !$WhatIfPreference) {
+            try { Write-DriftEvent -Id 102 -Type Error -Message "The policy drift check failed: $($failure.Exception.Message)" }
+            catch { Write-Warning "Could not write an event: $($_.Exception.Message)" }
+        }
+        throw $failure
+    }
+}
+
+Export-ModuleMember -Function Test-LocalPolicy, Backup-LocalPolicy, Set-LocalPolicy, Restore-LocalPolicy, Export-GpoBackup, Export-PolicyReport, Find-PolicyDrift

@@ -41,6 +41,12 @@ function Export-PolicyReport {
     if ($DefinitionPath -eq 'error') { throw 'report error' }
     [pscustomobject]@{NonCompliant=1; Options=$PSBoundParameters}
 }
+function Find-PolicyDrift {
+    [CmdletBinding(SupportsShouldProcess)]
+    param($DefinitionPath,$Path,$Profile,$Include,$Exclude,$ExceptionPath,[switch]$EventLog)
+    if ($DefinitionPath -eq 'error') { throw 'drift error' }
+    if ($DefinitionPath -ne 'match') { [pscustomobject]@{Change='Changed'; Options=$PSBoundParameters} }
+}
 function Export-GpoBackup {
     [CmdletBinding(SupportsShouldProcess)]
     param($DefinitionPath,$Path,$Name,$Profile,$Include,$Exclude,$ExceptionPath)
@@ -114,6 +120,26 @@ function Export-GpoBackup {
             $LASTEXITCODE | Should -Be 1
             "$message" | Should -Match 'quot'
             $params[$key]='X,,Y'
+            & $entry -Action Test -DefinitionPath match @params 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+    }
+    It 'returns 0 without drift, 2 with drift and 1 on failure, and requires a folder' {
+        & $entry -Action Drift -DefinitionPath match -DriftPath state | Should -BeNullOrEmpty
+        $LASTEXITCODE | Should -Be 0
+        $row = & $entry -Action Drift -DefinitionPath drift -DriftPath state -Profile 'A,B' -Exclude '19' -EventLog -WhatIf
+        $LASTEXITCODE | Should -Be 2
+        "$($row.Options.Path)/$($row.Options.Profile -join '+')/$($row.Options.Exclude)" | Should -BeExactly 'state/A+B/19'
+        $row.Options.EventLog | Should -BeTrue
+        $row.Options.WhatIf | Should -BeTrue
+        & $entry -Action Drift -DefinitionPath error -DriftPath state 2>$null
+        $LASTEXITCODE | Should -Be 1
+        foreach ($params in @{}, @{DriftPath=' '}, @{DriftPath='state';BackupPath='save'}, @{DriftPath='state';LgpoPath='x.exe'},
+            @{DriftPath='state';Effective=$true}, @{DriftPath='state';ReportPath='x.csv'}) {
+            & $entry -Action Drift -DefinitionPath match @params 2>$null
+            $LASTEXITCODE | Should -Be 1
+        }
+        foreach ($params in @{DriftPath='state'}, @{EventLog=$true}) {
             & $entry -Action Test -DefinitionPath match @params 2>$null
             $LASTEXITCODE | Should -Be 1
         }

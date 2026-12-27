@@ -138,6 +138,53 @@ Report は、設定名・あるべき値・今の値・合否を 1 つの表に�
 
 設定名は、一致した ADMX の表示名を Windows の表示言語、英語の順に探し、無ければ定義の `description` を使います。Microsoft は、`C:\Windows\PolicyDefinitions` のファイルを新しい版に置き換えることを[サポートしていません](https://learn.microsoft.com/en-us/troubleshoot/windows-client/group-policy/create-and-manage-central-store)。
 
+## 設定のずれの定期点検
+
+Drift は、今の設定を CSV に保存し、前回の CSV と比べます。適用した後に設定が変わっていないかを、毎日調べるためのものです。サーバーの設定は変えません。
+
+~~~powershell
+.\Invoke-WinPolicy.ps1 -Action Drift -DefinitionPath .\lab.json -DriftPath C:\WinPolicy\state
+~~~
+
+表示するのは、次の 2 種類です。1 件でもあれば終了コードは 2、無ければ何も表示せずに 0、エラーは 1 です。
+
+| Change | 意味 |
+|---|---|
+| Changed | 前回から、値（Actual）か合否（Status）が変わった。合格の範囲で変わったものも含み、次の回には出ない |
+| NonCompliant | 前回から変わっていないが、不合格のまま。直すまで毎回出る |
+
+- 判定には実効値だけを使います（Test の `-Effective` と同じ）。GPO で配ったサーバーでも、ローカルで適用したサーバーでも使えます。
+- `-Profile`、`-Include`、`-Exclude`、`-ExceptionPath` は Test と同じです。受け入れた不合格は、理由を付けて例外ファイルに書くと出なくなります。
+- `scope` が `user` の項目は、そのときログオンしている人によって変わるので、対象外です。
+- `-DriftPath` のフォルダーは先に作っておきます。ファイルの名前は `policy-<サーバー名>-<UTC の日時>.csv` です。自動では消さないので、古いものは手で消してください。最新の 1 つは次の比較に使います。
+- 最新の CSV が壊れているとき、サーバーの時計がその CSV より前を指しているときは、エラーで止まります。初回として扱うと、変化を見落とすためです。
+- 選んだ項目が前回と違うと、その数を警告します。増えた項目は、不合格のときだけ表示します。
+
+`-EventLog` を付けると、結果を Application ログにも書きます。書くのは件数と項目の id（先頭の 20 件）、エラーの内容、CSV の場所で、設定の値は書きません。ソース `WinPolicy` が無ければ登録します。
+
+| イベント ID | レベル | 意味 |
+|---|---|---|
+| 100 | 情報 | ずれなし |
+| 101 | 警告 | 変わった項目か、不合格の項目がある |
+| 102 | エラー | 点検できなかった |
+
+**ずれが無い日も 100 を書きます。** 1 日たっても 100、101、102 のどれも無ければ、点検そのものが動いていません。
+
+毎日 6 時に動かすタスクの登録例です。SYSTEM で動くので、パスワードは保存しません。管理者以外が書き換えられる場所に置くと、SYSTEM の権限を奪われます。置き場所は管理者と SYSTEM だけに絞ってください。
+
+~~~powershell
+# C:\WinPolicy を先に作って権限を絞り、その後でこのリポジトリと定義ファイルを C:\WinPolicy\lab へコピーする。
+New-Item -ItemType Directory C:\WinPolicy, C:\WinPolicy\state
+icacls C:\WinPolicy /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F'
+
+$arguments = '-NoProfile -ExecutionPolicy Bypass -File C:\WinPolicy\lab\Invoke-WinPolicy.ps1 -Action Drift -DefinitionPath C:\WinPolicy\lab\lab.json -DriftPath C:\WinPolicy\state -EventLog'
+Register-ScheduledTask -TaskName 'WinPolicy drift' -User SYSTEM -RunLevel Highest `
+    -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument $arguments) `
+    -Trigger (New-ScheduledTaskTrigger -Daily -At 6:00) -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable)
+~~~
+
+CSV にはサーバーの設定の弱い箇所が載ります。渡す相手と置き場所に注意してください。
+
 ## GPO のバックアップの書き出し
 
 同じ定義から、ドメインの GPO に取り込めるバックアップを作れます。書き出しはファイルを作るだけで、実行したコンピューターの設定は変えません。管理者権限も LGPO.exe も要りません。
@@ -322,6 +369,8 @@ Install-Module Pester -RequiredVersion 5.9.0 -Scope CurrentUser -Force -SkipPubl
 ~~~
 
 Unit は Windows のポリシー操作とレジストリをモックします。外部コマンドの出力と終了コードの試験には子プロセスで PowerShell を使います。モジュールのカバレッジが 80% 未満の場合も終了コード 1 になります。結果は out に出力します。
+
+Drift の Integration は、点検を SYSTEM のタスクとして動かし、設定を 1 つ変えて見つかることを確かめ、元に戻します。イベント ログのソース `WinPolicy` は残ります。
 
 Integration は初期状態に差分がある試験機で実行してください。実際にポリシーを変更し、復元直後、追加の `gpupdate /force` 後、2 回目の復元後に元の状態と比較します。適用途中の失敗でも `apply/state.xml` があれば復元を試みます。試験ごとの `out/integration-<GUID>/` は成功時だけ削除します。失敗時はその下の `apply` が復元用バックアップです。プロセスの強制終了時などには変更が残る可能性があります。Windows 以外、または環境変数が 1 以外の場合はスキップします。
 

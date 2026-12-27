@@ -1,6 +1,6 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [Parameter(Mandatory)][ValidateSet('Test','Apply','Restore','Export','Report')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Test','Apply','Restore','Export','Report','Drift')][string]$Action,
     [string]$DefinitionPath,
     [string]$BackupPath,
     [string]$LgpoPath,
@@ -14,7 +14,9 @@ param(
     [string]$GpoName,
     [string]$ReportPath,
     [string]$TemplatePath,
-    [string[]]$CandidatePath
+    [string[]]$CandidatePath,
+    [string]$DriftPath,
+    [switch]$EventLog
 )
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File.
@@ -33,8 +35,11 @@ try {
     foreach ($name in 'ReportPath','TemplatePath','CandidatePath') {
         if ($Action -ne 'Report' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is only valid for Report." }
     }
+    foreach ($name in 'DriftPath','EventLog') {
+        if ($Action -ne 'Drift' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is only valid for Drift." }
+    }
     foreach ($name in 'BackupPath','LgpoPath') {
-        if ($Action -in 'Export','Report' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is not valid for $Action." }
+        if ($Action -in 'Export','Report','Drift' -and $PSBoundParameters.ContainsKey($name)) { throw "-$name is not valid for $Action." }
     }
     $selection = @{}
     foreach ($name in 'Profile','Include','Exclude','ExceptionPath') {
@@ -60,7 +65,12 @@ try {
     } else {
         $options = @{WhatIf=$WhatIfPreference}
         if ($PSBoundParameters.ContainsKey('Confirm')) { $options.Confirm = $PSBoundParameters['Confirm'] }
-        if ($Action -eq 'Report') {
+        if ($Action -eq 'Drift') {
+            if ([string]::IsNullOrWhiteSpace($DriftPath)) { throw 'Specify -DriftPath.' }
+            $rows = @(Find-PolicyDrift -DefinitionPath $DefinitionPath -Path $DriftPath -EventLog:$EventLog @selection @options)
+            $rows
+            if ($rows.Count) { exit 2 }
+        } elseif ($Action -eq 'Report') {
             if ([string]::IsNullOrWhiteSpace($ReportPath)) { throw 'Specify -ReportPath.' }
             foreach ($name in 'TemplatePath','CandidatePath') {
                 if ($PSBoundParameters.ContainsKey($name)) { $options[$name] = $PSBoundParameters[$name] }
