@@ -39,7 +39,8 @@ start_controller() {
     remote "$1" Register-LabAgentTask.ps1
     # After the restart it asks itself for names. The security groups block the root servers, so without a
     # forwarder it could not find Systems Manager and would stay out of reach.
-    bash "$infra/session.sh" run "$1" -- 'Set-DnsServerForwarder -IPAddress 169.254.169.253'
+    # shellcheck disable=SC2016
+    bash "$infra/session.sh" run "$1" -- '$ErrorActionPreference = "Stop"; Set-DnsServerForwarder -IPAddress 169.254.169.253'
     bash "$infra/session.sh" reboot "$1"
 }
 

@@ -290,7 +290,8 @@ case $4 in
     *Install-ADDSDomainController*)
         [[ $scenario != promote && -f $work/account && ! -f $work/promoted-dc2 && $4 == *"-Account 'labpromoter' -Secret 'UGFzc3dvcmQ='" ]]
         touch "$work/promoted-dc2" ;;
-    'Set-DnsServerForwarder -IPAddress 169.254.169.253') [[ $scenario != "forwarder_$2" ]]; touch "$work/forwarder-$2" ;;
+    # Without Stop, a failed command still counts as a success, and the server restarts without a forwarder.
+    '$ErrorActionPreference = "Stop"; Set-DnsServerForwarder -IPAddress 169.254.169.253') [[ $scenario != "forwarder_$2" ]]; touch "$work/forwarder-$2" ;;
     *Remove-ADUser*' -Remove') [[ $scenario != cleanup ]]; rm -f "$work/account" ;;
     *Remove-ADUser*)
         touch "$work/account"
@@ -306,7 +307,8 @@ case $4 in
     *'-ServerAddresses $Servers.IPAddressToString'*)
         [[ $scenario != dns && $4 == *"-Servers '10.0.0."[56]"','"* ]]
         printf '%s %s\n' "$2" "${4##*\} }" >> "$work/dns" ;;
-    *lab-promoted) if [[ -f $work/promoted-$2 ]]; then printf 'True\r\n'; else printf 'False\r\n'; fi ;;
+    # An unclear answer must stop the run before anything is promoted or restarted.
+    *lab-promoted) if [[ $scenario == "unclear_$2" ]]; then echo 'WARNING'; elif [[ $scenario == "mute_$2" ]]; then :; elif [[ -f $work/promoted-$2 ]]; then printf 'True\r\n'; else printf 'False\r\n'; fi ;;
     *'djoin.exe @join'*)
         # Joining a promoted server again would break it.
         [[ $4 == *"-Computer 'EC2AMAZ-TEST'" || ( $4 == *"-Computer 'EC2AMAZ-DC2'" && ! -f $work/promoted-dc2 ) ]]
@@ -324,7 +326,7 @@ case $4 in
 esac
 SH
 grep -Fq "Remove-ADUser" "$source/domain/New-LabPromoter.ps1"
-for case in 'ok 0 11' 'noise 0 11' 'again 0 6' 'forest 1 3' 'agent_dc 1 4' 'forwarder_dc 1 5' 'reboot_dc 1 6' 'name 1 7' \
+for case in 'ok 0 11' 'noise 0 11' 'again 0 6' 'unclear_dc 1 2' 'mute_dc 1 2' 'forest 1 3' 'agent_dc 1 4' 'forwarder_dc 1 5' 'reboot_dc 1 6' 'name 1 7' \
     'address 1 8' 'blob 1 8' 'silent 1 8' 'join 1 9' 'reboot_member 1 10' 'trust 1 11'; do
     read -r scenario expected calls <<<"$case"
     export scenario
@@ -341,7 +343,7 @@ second() {
     export scenario=$1
     bash infra/domain.sh 2 > "$work/out" 2> "$work/err" || return $?
 }
-for case in second_ok nohost forest agent_dc forwarder_dc reboot_dc agent_dc2 forwarder_dc2 reboot_dc2 secret promote restart cleanup waiting dns replication sysvol; do
+for case in second_ok nohost forest agent_dc forwarder_dc reboot_dc unclear_dc2 mute_dc2 agent_dc2 forwarder_dc2 reboot_dc2 secret promote restart cleanup waiting dns replication sysvol; do
     rm -f "$work"/{account,dns,sysvol} "$work"/{promoted,controller,agent,forwarder}-*
     actual=0
     second "$case" || actual=$?
