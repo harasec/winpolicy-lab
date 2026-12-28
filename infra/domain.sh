@@ -26,6 +26,24 @@ role() {
     echo "$role"
 }
 
+# Print True if a host is promoted already, and only waits for its restart.
+promoted() {
+    local answer
+    answer=$(bash "$infra/session.sh" run "$1" -- 'Test-Path C:\lab-promoted' | tr -d '\r\n')
+    [[ $answer == True || $answer == False ]] || fail "$1 の状態を取得できません。"
+    echo "$answer"
+}
+
+# Restart a promoted host as a domain controller.
+start_controller() {
+    remote "$1" Register-LabAgentTask.ps1
+    # After the restart it asks itself for names. The security groups block the root servers, so without a
+    # forwarder it could not find Systems Manager and would stay out of reach.
+    # shellcheck disable=SC2016
+    bash "$infra/session.sh" run "$1" -- '$ErrorActionPreference = "Stop"; Set-DnsServerForwarder -IPAddress 169.254.169.253'
+    bash "$infra/session.sh" reboot "$1"
+}
+
 # Read one value from the JSON line of a reply that also holds a secret, so never print the reply.
 value() {
     jq -er --arg name "$2" --arg pattern "$3" '.[$name] | select(test($pattern))' <<<"$(grep '^{' <<<"$1" | tail -n 1)"
@@ -53,11 +71,12 @@ address=''
 # Each step checks what is already done, so that a failed run can continue.
 current=$(role dc)
 if ((current < 4)); then
-    echo 'ドメインコントローラーを作ります。'
-    # First, because a run that stops between the new forest and the reboot cannot continue.
-    remote dc Register-LabAgentTask.ps1
-    remote dc New-LabForest.ps1
-    bash "$infra/session.sh" reboot dc
+    state=$(promoted dc)
+    if [[ $state == False ]]; then
+        echo 'ドメインコントローラーを作ります。'
+        remote dc New-LabForest.ps1
+    fi
+    start_controller dc
 fi
 
 echo 'メンバーサーバーを参加させます。'
@@ -75,9 +94,8 @@ bash "$infra/session.sh" run member -- 'for ($i = 0; !(Test-ComputerSecureChanne
 trap 'remote dc New-LabPromoter.ps1 -Remove || echo "昇格用のアカウントが残っています。domain.sh 2 をもう一度実行してください。" >&2' EXIT
 current=$(role dc2)
 if ((current < 4)); then
-    promoted=$(bash "$infra/session.sh" run dc2 -- 'Test-Path C:\lab-promoted' | tr -d '\r\n')
-    [[ $promoted == True || $promoted == False ]] || fail 'dc2 の状態を取得できません。'
-    if [[ $promoted == False ]]; then
+    state=$(promoted dc2)
+    if [[ $state == False ]]; then
         echo '2 台目のドメインコントローラーを作ります。'
         join dc2
         # The reply holds the password of a temporary administrator.
@@ -86,10 +104,7 @@ if ((current < 4)); then
         secret=$(value "$reply" secret '^[A-Za-z0-9+/=]{8,}$') || fail '昇格用の情報が不正です。'
         remote dc2 Add-LabController.ps1 "-Account '$account' -Secret '$secret'"
     fi
-    remote dc2 Register-LabAgentTask.ps1
-    # As on the first domain controller, without a forwarder this server would stay out of reach.
-    bash "$infra/session.sh" run dc2 -- 'Set-DnsServerForwarder -IPAddress 169.254.169.253'
-    bash "$infra/session.sh" reboot dc2
+    start_controller dc2
 fi
 remote dc New-LabPromoter.ps1 -Remove
 trap - EXIT
