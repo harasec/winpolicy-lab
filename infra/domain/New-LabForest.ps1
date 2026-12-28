@@ -29,8 +29,6 @@ $options = @{
 }
 $result = Install-ADDSForest @options
 if ($result.Status -ne 'Success') { throw "The forest was not created: $($result.Message)" }
-
-# After the reboot this server asks itself for names. The security groups block the root servers, so
-# without a forwarder it could not find Systems Manager and would stay out of reach.
-Set-DnsServerForwarder -IPAddress 169.254.169.253
+# Until the restart, Windows still calls this server a stand-alone one. The file tells domain.sh not to promote it again.
+[void](New-Item -ItemType File C:\lab-promoted -Force)
 "Forest $Domain starts at the next boot"
