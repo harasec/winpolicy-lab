@@ -199,6 +199,15 @@
       "Condition": {
         "StringEquals": { "ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}" }
       }
+    },
+    {
+      "Sid": "OpenOwnSessions",
+      "Effect": "Allow",
+      "Action": "ssmmessages:OpenDataChannel",
+      "Resource": "arn:aws:ssm:ap-northeast-1:${ACCOUNT_ID}:session/*",
+      "Condition": {
+        "StringEquals": { "ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}" }
+      }
     }
   ]
 }
