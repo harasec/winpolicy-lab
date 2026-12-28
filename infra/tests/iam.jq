@@ -53,5 +53,9 @@ def allows($action):
 (statement("EndOwnSessions") |
   .Resource == "arn:aws:ssm:ap-northeast-1:${ACCOUNT_ID}:session/*" and
   .Condition == {StringEquals:{"ssm:resourceTag/aws:ssmmessages:session-id":"${aws:userid}"}}) and
+(allows("ssmmessages:OpenDataChannel") == ["OpenOwnSessions"]) and
+(statement("OpenOwnSessions") |
+  .Resource == "arn:aws:ssm:ap-northeast-1:${ACCOUNT_ID}:session/*" and
+  .Condition == {StringEquals:{"ssm:resourceTag/aws:ssmmessages:session-id":"${aws:userid}"}}) and
 all(.Statement[] | select(.Effect == "Allow") | [.Action] | flatten[];
-  test("^(ec2:(Describe\\*|RunInstances|StartInstances|StopInstances|RebootInstances|TerminateInstances|GetConsoleOutput|ModifyInstanceAttribute|CreateTags)|iam:PassRole|ssm:(DescribeInstanceInformation|GetCommandInvocation|SendCommand|StartSession|TerminateSession)|kms:(CreateGrant|Decrypt|DescribeKey|GenerateDataKeyWithoutPlaintext|ReEncrypt\\*))$"))
+  test("^(ec2:(Describe\\*|RunInstances|StartInstances|StopInstances|RebootInstances|TerminateInstances|GetConsoleOutput|ModifyInstanceAttribute|CreateTags)|iam:PassRole|ssm:(DescribeInstanceInformation|GetCommandInvocation|SendCommand|StartSession|TerminateSession)|ssmmessages:OpenDataChannel|kms:(CreateGrant|Decrypt|DescribeKey|GenerateDataKeyWithoutPlaintext|ReEncrypt\\*))$"))
