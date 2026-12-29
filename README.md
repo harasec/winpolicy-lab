@@ -224,7 +224,7 @@ Import-GPO -BackupId $gpo.Id -Path $gpo.Path -TargetName $gpo.Name -CreateIfNeed
 - 今の値が分からないので、`accept` の `include` を指定した項目も `value` だけを書きます。**ユーザー権利では、今の割り当てが `value` で置き換わります。** 残したいアカウントは `value` に加えてください。
 - 管理者を締め出す権利の検査は、`value` だけを見て行います。Administrators が必要な権利では、`include` を使う場合も `value` に書いてください。
 - ドメインの最上位にリンクしただけでは、`Default Domain Policy` と同じ項目は変わりません。リンクの順序を上げてください。
-- GPO を外しても、すべてが元に戻るわけではありません（下の表）。とくに**監査は、配る前に有効だったものも含めて、すべて「監査なし」になります**。配る前に `Backup-LocalPolicy` で控えを取り、GPO を外して gpupdate と再起動を済ませた後に `Restore-LocalPolicy` で戻してください。
+- GPO を外しても、すべてが元に戻るわけではありません（下の表）。とくに**監査は、配る前に有効だったものも含めて、すべて「監査なし」になります**。配る前に `Backup-LocalPolicy` で控えを取り、GPO を外して gpupdate と再起動を済ませた後に `Restore-LocalPolicy` で戻してください。ドメインコントローラーでは、控えにパスワードの規則を入れないでください（「ドメインコントローラーでの復元」）。
 
 Windows には、専用の処理（クライアント側拡張）を GPO に登録しないと働かない設定があります。ADMX の `<policy>` に `clientExtension` 属性があれば、その GUID を定義の `clientExtension` に書いてください。registry の項目だけに使え、Export だけが読みます。
 
@@ -320,6 +320,27 @@ Apply はバックアップ直後、Restore は復元開始時に、ポリシー
 - `AllowAdministratorLockout` は、ロックアウトのしきい値が 0 の間は読み取れません。この状態で控えを取ると警告し、**復元ではこの項目だけを元に戻しません**。適用しても確かめられず、元にも戻せない変更を避けるため、Apply は次の場合に、何も変える前にエラーで停止します。0 より大きい `LockoutBadCount` と一緒に適用しない場合と、ドメインに参加している場合です。ドメインでは、既定のドメインポリシーがしきい値を 0 に戻すためです。この項目を `-Exclude` で除くか、ドメインの GPO で設定してください。
 - `security.inf` には USER_RIGHTS も保存します。アカウントは名前で出力されることがあるため、変更する権利の割り当ては保存時に SID へ変換して state.xml に記録し、復元と照合にはこの記録だけを使います。保存後にアカウントの名前が変わっても、元のアカウントに戻ります。SID に変換できない名前が残っている権利は、何も変える前にエラーで停止します。新しいエクスポートに `[Privilege Rights]` がない場合や、既知の権利に割り当てが 1 件もない場合はエラーで停止します。正常なエクスポートにない個別の権利は割り当てなしとして扱い、復元時には対象の権利だけを保存時の集合に戻して照合します。以前のバックアップには right の項目がないため、USER_RIGHTS がなくてもそのまま復元できます。
 - 監査は元の CSV の文字コードを保ち、システムの行にだけ差分を重ねます。BOM がない場合は `[Text.Encoding]::Default` を使います。監査を適用すると、LGPO は `gpt.ini` に監査の拡張を登録します。`gpt.ini` を元に戻して登録が外れると、Windows は次の更新で**すべての監査設定を「監査なし」にします**（2026-12-23 に `windows-2022` で確認）。そのため復元では、`gpt.ini` を戻した直後にもう一度 gpupdate を実行し、その後に auditpol /restore で監査全体の実効値を戻します。
+
+### ドメインコントローラーでの復元
+
+**ドメインコントローラー（DC）を控えから戻すと、`Default Domain Policy` が書き換わることがあります。** パスワードとロックアウトの規則は、サーバーごとではなくドメインに 1 つです。控えの値が今の規則と違うと、復元はドメイン全体の規則を変え、`Default Domain Policy` のファイルも同じ値になります。その後は `gpupdate /force` でも元に戻りません。
+
+起きやすいのは、パスワードの規則を GPO で配った後に、DC の控えを取ったときです。控えには、元の値ではなく配った後の値が入ります。
+
+防ぐには、DC の控えから、パスワードとロックアウトの項目を外します。GPO で配った規則は、GPO を外して PDC エミュレーターで `gpupdate /force` を行うと、`Default Domain Policy` の値に戻ります。
+
+~~~powershell
+Get-ADDefaultDomainPasswordPolicy | Out-File .\password-policy.txt    # 配る前の値を残す
+Backup-LocalPolicy -DefinitionPath .\policies\baseline.json -Path .\backups\dc -Exclude 'password-length','lockout-threshold'
+~~~
+
+書き換わってしまったときは、配る前の値を AD のコマンドで入れると、`Default Domain Policy` も一緒に戻ります。次の値は例です。
+
+~~~powershell
+Set-ADDefaultDomainPasswordPolicy -Identity (Get-ADDomain).DistinguishedName -MinPasswordLength 7 -MaxPasswordAge 42.00:00:00 -LockoutThreshold 0
+~~~
+
+2026-12-29 に、EC2 の日本語版の環境（DC 2 台とメンバーサーバー 1 台）で確かめました。PDC エミュレーターの DC を戻した時点で書き換わり、項目を外した控えでは書き換わりませんでした。控えの値が今の規則と同じなら、書き換えは起きません。DC での Apply は試していません。
 
 ### 適用後のファイル変更と再試行
 
